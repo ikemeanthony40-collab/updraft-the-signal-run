@@ -70,6 +70,18 @@ The game is **landscape-first**. During a touch-controlled flight, an overlay as
 | Web Audio API | Generated game sound effects |
 | Browser Local Storage | Local pilot profiles and career history |
 
+## JetBrains development tools
+
+WebStorm was the primary development environment for UPDRAFT, providing the workspace for editing and navigating the project, running the local game and development commands, investigating behavior while debugging, and reviewing test and production-build results. The recorded standard and custom build results are available in the release-verification evidence.
+
+Junie is JetBrains' AI coding agent. In this human-directed project, Junie assisted with code analysis and implementation, troubleshooting, test development and refinement, and project and release documentation. The developer set goals and constraints, reviewed proposed changes and verification results, and made the decisions about what to keep; AI assistance did not replace that review or create the complete game independently.
+
+## Event experience
+
+UPDRAFT's focused, browser-based flight-and-collection loop makes it suitable for the Cloud9 event mini-game category: visitors pilot a flying saucer with keyboard or touchscreen controls, race the two AI rivals, collect signal beacons, and adapt to Forward Wind and Updraft zones. Each stage awards a trophy, while championship standings track stage victories, points, and beacons collected.
+
+A practice stage or single championship stage offers a compact play session; visitors who want a longer challenge can continue through the ten-stage championship. The short-session entry point and longer optional run share the same straightforward goal of flying well and collecting beacons, without requiring multiplayer or special event-only modes.
+
 ## Run locally
 
 ### Requirements

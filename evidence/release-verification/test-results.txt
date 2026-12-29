@@ -1,0 +1,34 @@
+✔ beacon cleanup stops the parent and glow tweens before destroying it (2.8504ms)
+✔ championship save retries persist one result after the first write fails (5.9875ms)
+✔ pilot ORBIT-7 remains distinct from the same-named AI rival (1.2905ms)
+✔ pilot VERDANT-9 remains distinct from the same-named AI rival (0.659ms)
+✔ preserves keyboard directions and normalized diagonal movement (2.7764ms)
+✔ keeps analog joystick deflection proportional and clamps its range (0.5507ms)
+✔ supports simultaneous directional input and touch boost (1.5402ms)
+✔ combines keyboard and touch boost and ignores invalid joystick axes (0.2498ms)
+✔ uses full refresh for gameplay, a reduced idle rate, and a lower blurred rate (1.695ms)
+✔ joystick and boost keep independent pointer state through either release order (4.7402ms)
+✔ unrelated pointer releases do not cancel either active control (0.5751ms)
+✔ boost remains pressed until its final independent pointer is released (0.3685ms)
+✔ reset clears both controls for pause, visibility and stage transitions (0.3079ms)
+✔ prototype-like pilot names are stored and retrieved as ordinary profiles (4.8087ms)
+✔ malformed but valid JSON storage values load as a safe empty collection (1.8606ms)
+✔ legitimate legacy profiles survive load and case-insensitive lookup (0.5449ms)
+✔ malformed profile records and nested histories are normalized safely (0.373ms)
+✔ storage removal failure reports failure and preserves records and screen (2.4819ms)
+✔ successful storage removal runs the reset and success callbacks (0.5294ms)
+✔ practice and official end-game results contain one home action and one exit action (1.0608ms)
+✔ save failure offers retry only and prevents navigation from discarding results (1.0118ms)
+✔ adds shared home and exit actions when a result has no custom navigation (0.2171ms)
+✔ deduplicates reserved navigation labels without dropping result actions (0.2124ms)
+✔ save recovery removes even preconfigured home and exit actions (0.2733ms)
+✔ pause results retain their navigation buttons and a single continue action (0.5637ms)
+ℹ tests 25
+ℹ suites 0
+ℹ pass 25
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 302.6304
+PROCESS_EXIT_CODE=0

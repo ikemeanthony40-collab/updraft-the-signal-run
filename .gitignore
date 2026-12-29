@@ -5,6 +5,8 @@ node_modules/
 # Build output
 dist/
 dist-ssr/
+build/
+build/custom-phaser/
 
 # Logs
 logs/
@@ -36,3 +38,8 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# Temporary development backups
+*.backup
+src/*backup*
+*.encoding-backup

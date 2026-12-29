@@ -9,15 +9,21 @@ html,
 body {
   width: 100%;
   height: 100%;
+  min-height: 100%;
   overflow: hidden;
   background: #061321;
   font-family: Arial, Helvetica, sans-serif;
 }
 
 body {
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 #app {
@@ -27,6 +33,9 @@ body {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
   background:
           radial-gradient(
                   ellipse at 50% 35%,
@@ -45,4 +54,696 @@ canvas {
   box-shadow:
           0 0 35px rgba(35, 157, 219, 0.12),
           0 0 100px rgba(35, 157, 219, 0.08);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.game-ui-root {
+  padding: max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+
+.game-panel {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.game-panel pre {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.game-panel button,
+.game-panel input,
+.game-panel select {
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.game-panel input,
+.game-panel select,
+.game-panel textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.mobile-controls,
+.rotate-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.mobile-controls[hidden] {
+  display: none !important;
+}
+
+#app.touch-device .mobile-controls {
+  display: block;
+}
+
+.mobile-joystick {
+  position: absolute;
+  left: max(12px, calc(env(safe-area-inset-left) + 10px));
+  bottom: max(12px, calc(env(safe-area-inset-bottom) + 10px));
+  width: clamp(116px, 20vw, 150px);
+  aspect-ratio: 1;
+  border: 1px solid rgba(144, 235, 255, 0.44);
+  border-radius: 50%;
+  background: rgba(5, 28, 48, 0.33);
+  box-shadow: inset 0 0 26px rgba(40, 197, 255, 0.12);
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile-joystick-ring {
+  position: absolute;
+  inset: 20%;
+  border: 1px solid rgba(144, 235, 255, 0.28);
+  border-radius: 50%;
+}
+
+.mobile-joystick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  border: 1px solid rgba(201, 248, 255, 0.8);
+  border-radius: 50%;
+  background: rgba(49, 193, 231, 0.36);
+  box-shadow: 0 0 16px rgba(57, 214, 255, 0.28);
+  transform: translate(-50%, -50%);
+  transition: background-color 100ms ease;
+}
+
+.mobile-joystick.is-active .mobile-joystick-knob {
+  background: rgba(67, 224, 255, 0.66);
+}
+
+.mobile-action-stack {
+  position: absolute;
+  right: max(12px, calc(env(safe-area-inset-right) + 10px));
+  bottom: max(12px, calc(env(safe-area-inset-bottom) + 10px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.mobile-control-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(132, 235, 255, 0.74);
+  color: #eafcff;
+  font-family: Arial, Helvetica, sans-serif;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  background: rgba(5, 34, 55, 0.72);
+  box-shadow: 0 0 16px rgba(38, 195, 234, 0.18);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile-pause-button {
+  min-width: 74px;
+  min-height: 46px;
+  border-radius: 13px;
+  font-size: 11px;
+}
+
+.mobile-boost-button {
+  width: clamp(78px, 11vw, 96px);
+  min-height: clamp(66px, 16vh, 82px);
+  border-radius: 20px;
+  color: #aaffc8;
+  background: rgba(13, 69, 73, 0.74);
+  font-size: 13px;
+}
+
+.mobile-boost-button.is-active {
+  border-color: #9ffff0;
+  color: #ffffff;
+  background: rgba(27, 152, 162, 0.92);
+  box-shadow: 0 0 22px rgba(64, 223, 255, 0.48);
+}
+
+.rotate-overlay {
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: max(18px, env(safe-area-inset-top))
+    max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom))
+    max(18px, env(safe-area-inset-left));
+  box-sizing: border-box;
+  background: rgba(3, 12, 27, 0.94);
+}
+
+.rotate-overlay.is-active.is-portrait {
+  display: flex;
+}
+
+.rotate-card {
+  display: grid;
+  gap: 12px;
+  width: min(390px, 100%);
+  padding: 24px;
+  border: 1px solid rgba(132, 235, 255, 0.55);
+  border-radius: 18px;
+  color: #eafaff;
+  text-align: center;
+  background: linear-gradient(145deg, #102d49, #071626);
+  box-shadow: 0 0 35px rgba(20, 190, 255, 0.18);
+}
+
+.rotate-card strong {
+  color: #73eaff;
+  font-size: 18px;
+  letter-spacing: 1px;
+}
+
+.rotate-card span {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.rotate-overlay.is-active {
+  pointer-events: auto;
+}
+
+.rotate-pause-button {
+  min-height: 44px;
+  margin: 4px auto 0;
+  padding: 10px 18px;
+  border: 1px solid rgba(132, 235, 255, 0.74);
+  border-radius: 12px;
+  color: #eafcff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  background: linear-gradient(90deg, #15516c, #123d59);
+  touch-action: manipulation;
+}
+
+/* =========================================
+   UPDRAFT HOME SCREEN
+========================================= */
+
+.home-panel {
+  position: relative;
+  isolation: isolate;
+  overflow-x: hidden !important;
+  backdrop-filter: blur(2px);
+  border-color: rgba(160, 225, 255, 0.48) !important;
+}
+
+.home-title {
+  position: relative;
+  z-index: 2;
+  color: #73eaff;
+  font-size: 25px;
+  margin-bottom: 8px;
+  letter-spacing: 1px;
+  text-shadow: 0 0 15px rgba(65, 220, 255, 0.35);
+}
+
+.home-description {
+  position: relative;
+  z-index: 2;
+  color: #27445a;
+  font-weight: 600;
+  line-height: 1.5;
+  margin-bottom: 20px;
+}
+
+.home-columns {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 15px;
+  text-align: left;
+}
+
+.home-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid rgba(105, 205, 240, 0.23);
+  border-radius: 13px;
+  background: rgba(5, 24, 42, 0.64);
+  box-shadow: inset 0 0 25px rgba(35, 157, 219, 0.06);
+}
+
+.home-card > *:not(.saucer-watermark) {
+  position: relative;
+  z-index: 2;
+}
+
+.home-card h3 {
+  color: #8eeeff;
+  font-size: 13px;
+  letter-spacing: 1px;
+  margin-bottom: 17px;
+}
+
+.home-label {
+  display: block;
+  color: #8eeeff;
+  font-size: 11px;
+  font-weight: bold;
+  margin: 15px 0 7px;
+}
+
+.home-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 11px;
+  border: 1px solid #3c9dbb;
+  border-radius: 7px;
+  background: #071b2d;
+  color: white;
+  font-size: 13px;
+}
+
+.home-profile-info {
+  min-height: 48px;
+  margin: 12px 0;
+  color: #b3d9e8;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+.home-activity-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.home-activity-button {
+  padding: 12px 7px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.4px !important;
+}
+
+.home-format-selector {
+  display: grid;
+  gap: 5px;
+}
+
+.home-format-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.home-format-button {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  margin-top: 0 !important;
+  padding: 9px 6px !important;
+  font-size: 10px !important;
+  line-height: 1.2;
+}
+
+.home-format-hint {
+  color: #b5d3e1;
+  font-size: 8px;
+  font-weight: normal;
+  letter-spacing: 0.2px;
+  line-height: 1.2;
+  text-align: center;
+  text-transform: none;
+}
+
+.home-activity-button:not(.home-selected),
+.home-format-button:not(.home-selected) {
+  border-color: rgba(74, 174, 207, 0.48) !important;
+  background: linear-gradient(90deg, #12364a, #102b3e) !important;
+}
+
+.home-activity-button.home-selected,
+.home-format-button.home-selected {
+  border-color: #53eaff !important;
+  background: linear-gradient(90deg, #087fa4, #176b91) !important;
+  box-shadow: 0 0 12px rgba(66, 220, 255, 0.32);
+}
+
+.home-panel button:focus-visible,
+.home-panel input:focus-visible,
+.home-panel select:focus-visible {
+  position: relative;
+  z-index: 3;
+  outline: 3px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.home-activity-description,
+.home-small-description {
+  color: #b5d3e1;
+  font-size: 11px;
+  line-height: 1.5;
+  margin-top: 11px;
+  min-height: 34px;
+}
+
+.home-secondary-button {
+  background: linear-gradient(90deg, #146a91, #16466d) !important;
+}
+
+.home-controls {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px 8px;
+  align-items: center;
+  color: #27445a;
+  font-size: 10px;
+  text-align: center;
+  margin: 17px 0 5px;
+  letter-spacing: 0.4px;
+}
+
+.home-control-item {
+  min-width: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.home-action-row {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 10px;
+}
+
+.home-action-row button {
+  margin-top: 9px;
+}
+
+.home-start-button {
+  background: linear-gradient(90deg, #087f9e, #07516f) !important;
+  box-shadow: 0 0 17px rgba(48, 214, 255, 0.17);
+}
+
+.home-reset-button {
+  background: linear-gradient(90deg, #7c3030, #51202c) !important;
+  border-color: #ff8585 !important;
+  font-size: 11px !important;
+}
+
+.saucer-watermark {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  font-size: 110px;
+  line-height: 1;
+  opacity: 0.075;
+  filter: blur(0.3px);
+  text-shadow: 0 0 25px currentColor;
+}
+
+.player-watermark {
+  color: #35ddff;
+  right: -18px;
+  bottom: -25px;
+}
+
+.orbit-watermark {
+  color: #ffb347;
+  right: -15px;
+  top: 10px;
+  font-size: 95px;
+}
+
+.verdant-watermark {
+  color: #42e58a;
+  right: 30px;
+  bottom: -25px;
+  font-size: 90px;
+}
+
+@media (max-width: 620px) {
+  .home-panel {
+    padding: 16px !important;
+  }
+
+  .home-columns {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .home-card {
+    padding: 13px;
+  }
+
+  .home-title {
+    font-size: 20px;
+  }
+
+  .home-controls {
+    line-height: 1.6;
+  }
+}
+
+@media (max-height: 650px) {
+  .home-panel {
+    padding: 14px !important;
+  }
+
+  .home-card {
+    padding: 11px;
+  }
+
+  .home-card h3 {
+    margin-bottom: 9px;
+  }
+
+  .home-profile-info {
+    min-height: 35px;
+    margin: 7px 0;
+  }
+}
+
+#app.touch-device .game-panel button {
+  min-height: 44px;
+}
+
+#app.touch-device .home-controls {
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+#app.touch-device .home-input {
+  font-size: 16px;
+}
+
+@media (orientation: landscape) and (max-height: 420px) {
+  .mobile-joystick {
+    width: 112px;
+  }
+
+  .mobile-joystick-knob {
+    width: 40px;
+    height: 40px;
+  }
+
+  .mobile-boost-button {
+    min-height: 62px;
+  }
+
+  .mobile-action-stack {
+    gap: 7px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .home-panel {
+    display: flex !important;
+    flex-direction: column;
+    max-height: calc(100% - 8px) !important;
+    padding: 8px 12px !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+  }
+
+  .home-title {
+    font-size: clamp(17px, 4.5vh, 22px);
+    margin: 0 0 3px;
+  }
+
+  .home-description {
+    color: #27445a;
+    font-size: clamp(10px, 2.8vh, 13px);
+    line-height: 1.25;
+    margin: 0 0 6px;
+  }
+
+  .home-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .home-card {
+    padding: 8px;
+  }
+
+  .home-card h3 {
+    font-size: 11px;
+    margin-bottom: 5px;
+  }
+
+  .home-label {
+    font-size: 9px;
+    margin: 5px 0 3px;
+  }
+
+  .home-input {
+    padding: 6px 8px;
+  }
+
+  .home-profile-info {
+    min-height: 0;
+    margin: 5px 0;
+    font-size: 9px;
+    line-height: 1.3;
+  }
+
+  .home-activity-description,
+  .home-small-description {
+    min-height: 0;
+    margin-top: 4px;
+    font-size: 9px;
+    line-height: 1.3;
+  }
+
+  .home-activity-buttons {
+    gap: 5px;
+  }
+
+  .home-format-buttons {
+    gap: 5px;
+  }
+
+  .home-format-button {
+    padding: 7px 5px !important;
+  }
+
+  .home-format-hint {
+    font-size: 7px;
+  }
+
+  .home-card > button,
+  .home-activity-button {
+    margin-top: 4px !important;
+    padding: 7px 5px !important;
+  }
+
+  .home-controls {
+    margin: 5px 0 2px;
+    gap: 3px 6px;
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  .home-control-item {
+    padding: 2px 3px;
+  }
+
+  .home-action-row {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .home-action-row button {
+    min-height: 40px;
+    margin-top: 4px !important;
+    padding: 7px 6px !important;
+    line-height: 1.15;
+  }
+
+  #app.touch-device .home-controls {
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  #app.touch-device .home-control-item {
+    font-size: 9px;
+  }
+
+  #app.touch-device .home-panel button {
+    min-height: 44px;
+  }
+}
+
+@media (orientation: landscape) and (max-width: 860px) {
+  .home-columns {
+    gap: 8px;
+  }
+
+  .home-controls {
+    gap: 4px;
+  }
+
+  .home-control-item {
+    font-size: 9px;
+  }
+}
+
+@media (orientation: landscape) and (max-width: 600px) {
+  .home-panel {
+    padding-right: 8px !important;
+    padding-left: 8px !important;
+  }
+
+  .home-columns {
+    gap: 5px;
+  }
+
+  .home-card {
+    padding: 6px;
+  }
+
+  .home-activity-buttons,
+  .home-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

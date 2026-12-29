@@ -1,0 +1,52 @@
+COMMAND: node --test
+✔ beacon cleanup stops the parent and glow tweens before destroying it (1.9669ms)
+✔ championship save retries persist one result after the first write fails (4.8822ms)
+✔ practice sessions cannot commit permanent championship records (0.3113ms)
+✔ pilot ORBIT-7 remains distinct from the same-named AI rival (1.3245ms)
+✔ pilot VERDANT-9 remains distinct from the same-named AI rival (0.6436ms)
+✔ preserves keyboard directions and normalized diagonal movement (2.0868ms)
+✔ keeps analog joystick deflection proportional and clamps its range (0.325ms)
+✔ supports simultaneous directional input and touch boost (2.7945ms)
+✔ combines keyboard and touch boost and ignores invalid joystick axes (0.3014ms)
+✔ uses full refresh for gameplay, a reduced idle rate, and a lower blurred rate (1.198ms)
+✔ updates HUD text only when the displayed value changes (0.98ms)
+✔ activity selection toggles between championship and practice visibility (3.3158ms)
+✔ format selection keeps automated and manual choices mutually exclusive (3.9395ms)
+✔ practice launch ignores the hidden championship format and keeps its selected stage (0.5365ms)
+✔ championship launch uses the selected format and preserves the stage choice (0.4028ms)
+✔ automated progression starts at Stage 1 and manual starts at the selected stage (0.245ms)
+✔ joystick and boost keep independent pointer state through either release order (3.9635ms)
+✔ unrelated pointer releases do not cancel either active control (0.3569ms)
+✔ boost remains pressed until its final independent pointer is released (0.5571ms)
+✔ reset clears both controls for pause, visibility and stage transitions (0.5021ms)
+✔ prototype-like pilot names are stored and retrieved as ordinary profiles (3.6834ms)
+✔ malformed but valid JSON storage values load as a safe empty collection (1.2322ms)
+✔ legitimate legacy profiles survive load and case-insensitive lookup (1.0328ms)
+✔ malformed profile records and nested histories are normalized safely (0.4758ms)
+✔ storage removal failure reports failure and preserves records and screen (2.9437ms)
+✔ successful storage removal runs the reset and success callbacks (0.4507ms)
+✔ provides all four touch flight instructions (2.3102ms)
+✔ provides all four keyboard flight instructions (0.2333ms)
+✔ uses visual viewport dimensions and media-query orientation when available (0.2815ms)
+✔ uses the screen orientation API when media queries are unavailable (0.159ms)
+✔ falls back to document and window dimensions without orientation APIs (0.1642ms)
+✔ shows rotation guidance only for an active touch flight in portrait (0.169ms)
+✔ keeps portrait guidance enabled on wide touch viewports (0.168ms)
+✔ rotation transitions hide the prompt in landscape and restore it in portrait (0.1329ms)
+✔ home cards keep natural heights and align independently at the top (0.9279ms)
+✔ home start and reset actions stay together in a left-right bottom row (0.554ms)
+✔ practice and official end-game results contain one home action and one exit action (1.793ms)
+✔ save failure offers retry only and prevents navigation from discarding results (1.3531ms)
+✔ adds shared home and exit actions when a result has no custom navigation (0.307ms)
+✔ deduplicates reserved navigation labels without dropping result actions (0.269ms)
+✔ save recovery removes even preconfigured home and exit actions (0.266ms)
+✔ pause results retain their navigation buttons and a single continue action (0.3057ms)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 497.6468
+PROCESS_EXIT_CODE=0

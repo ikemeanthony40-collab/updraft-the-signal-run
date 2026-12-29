@@ -1,5 +1,52 @@
 
 import Phaser from 'phaser';
+import {
+    destroyBeaconVisual,
+    stopBeaconTweens
+} from './beacon-visuals.js';
+import { combineFlightInput } from './flight-input.js';
+import {
+    getFrameLimit,
+    setTextIfChanged
+} from './game-performance.js';
+import {
+    getHomeControlInstructions,
+    getViewportState,
+    shouldShowRotateOverlay
+} from './responsive-layout.js';
+import {
+    beginBoostPointer,
+    beginJoystickPointer,
+    createMobileFlightInputState,
+    releaseBoostPointer,
+    releaseJoystickPointer,
+    resetMobileFlightInputState,
+    setJoystickDirection
+} from './mobile-flight-input.js';
+import { createFlightVisibilityController } from './flight-visibility.js';
+import {
+    composeResultsActions,
+    createEndGameButtons,
+    createPauseMenuActions
+} from './results-actions.js';
+import {
+    createPilotProfile,
+    createProfileCollection,
+    getPilotProfile,
+    loadProfileCollection
+} from './pilot-profiles.js';
+import { commitChampionshipResult } from './championship-records.js';
+import { COMPETITOR_IDS } from './competitor-identity.js';
+import { resetProfileRecords } from './profile-reset.js';
+import {
+    addDecorativeTween,
+    prefersReducedMotion
+} from './motion-preferences.js';
+import {
+    createHomeModeSelection,
+    getCompetitionStartStageIndex,
+    launchHomeSelection
+} from './home-mode-selection.js';
 import './style.css';
 
 // =====================================================
@@ -20,6 +67,7 @@ const STAGES = [
 ];
 
 const STORAGE_KEY = 'updraft_signal_run_profiles_v1';
+let startupReadyCallback = null;
 
 function colourToCSS(colour) {
     return '#' + colour.toString(16).padStart(6, '0');
@@ -32,6 +80,18 @@ class BootScene extends Phaser.Scene {
 
     create() {
         const { width, height } = this.scale;
+        const appRoot = document.getElementById('app');
+        this.reducedMotion = prefersReducedMotion(window);
+        const hasCoarsePointer = window.matchMedia &&
+            window.matchMedia('(pointer: coarse)').matches;
+
+        this.mobileDevice = Boolean(
+            hasCoarsePointer || navigator.maxTouchPoints > 0 || 'ontouchstart' in window
+        );
+
+        if (appRoot) {
+            appRoot.classList.toggle('touch-device', this.mobileDevice);
+        }
 
         this.cameras.main.setBackgroundColor('#07182b');
 
@@ -42,6 +102,7 @@ class BootScene extends Phaser.Scene {
         this.gameStarted = false;
         this.stageEnding = false;
         this.navigationOpen = false;
+        this.windowFocused = true;
 
         this.flightMode = 'automated';
         this.currentStageIndex = 0;
@@ -69,20 +130,32 @@ class BootScene extends Phaser.Scene {
         this.createHUD();
         this.createNavigationButton();
 
-        this.time.addEvent({
-            delay: 250,
-            loop: true,
-            callback: () => this.createParticle(width, height)
-        });
+        if (!this.reducedMotion) {
+            this.particleTimer = this.time.addEvent({
+                delay: 700,
+                loop: true,
+                callback: () => this.createParticle(width, height)
+            });
+        }
 
         this.cursors = this.input.keyboard.createCursorKeys();
+
 
         this.keys = this.input.keyboard.addKeys({
             W: Phaser.Input.Keyboard.KeyCodes.W,
             A: Phaser.Input.Keyboard.KeyCodes.A,
             S: Phaser.Input.Keyboard.KeyCodes.S,
-            D: Phaser.Input.Keyboard.KeyCodes.D
-        });
+            D: Phaser.Input.Keyboard.KeyCodes.D,
+            BOOST: Phaser.Input.Keyboard.KeyCodes.SHIFT
+        }, false);
+
+        this.flightInputState = {};
+        this.flightInputResult = {
+            horizontal: 0,
+            vertical: 0,
+            boostRequested: false
+        };
+
 
         this.input.once('pointerdown', () => this.unlockAudio());
 
@@ -91,10 +164,54 @@ class BootScene extends Phaser.Scene {
         });
 
         this.createSetupOverlay();
+        this.updateFrameRateLimit();
 
         this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+            this.resetMobileInput();
             if (this.uiRoot) this.uiRoot.remove();
+            if (this.mobileControls) this.mobileControls.remove();
+            if (this.rotateOverlay) this.rotateOverlay.remove();
+            if (this.mobilePointerMoveHandler) {
+                window.removeEventListener(
+                    'pointermove',
+                    this.mobilePointerMoveHandler
+                );
+            }
+            if (this.mobilePointerEndHandler) {
+                window.removeEventListener(
+                    'pointerup',
+                    this.mobilePointerEndHandler
+                );
+                window.removeEventListener(
+                    'pointercancel',
+                    this.mobilePointerEndHandler
+                );
+            }
+            this.visibilityPauseController?.destroy();
+            if (this.viewportChangeHandler) {
+                this.scale.off('resize', this.viewportChangeHandler);
+
+                if (this.portraitMediaQuery &&
+                    this.portraitMediaQuery.removeEventListener) {
+                    this.portraitMediaQuery.removeEventListener(
+                        'change',
+                        this.viewportChangeHandler
+                    );
+                } else if (this.portraitMediaQuery &&
+                    this.portraitMediaQuery.removeListener) {
+                    this.portraitMediaQuery.removeListener(
+                        this.viewportChangeHandler
+                    );
+                }
+            }
+            if (appRoot) appRoot.classList.remove('touch-device');
         });
+
+        if (startupReadyCallback) {
+            const onReady = startupReadyCallback;
+            startupReadyCallback = null;
+            onReady();
+        }
     }
 
     // =================================================
@@ -104,10 +221,10 @@ class BootScene extends Phaser.Scene {
     loadProfiles() {
         try {
             const saved = localStorage.getItem(STORAGE_KEY);
-            return saved ? JSON.parse(saved) : {};
+            return loadProfileCollection(saved);
         } catch (error) {
             console.warn('Could not load pilot records:', error);
-            return {};
+            return createProfileCollection();
         }
     }
 
@@ -117,45 +234,20 @@ class BootScene extends Phaser.Scene {
                 STORAGE_KEY,
                 JSON.stringify(this.profiles)
             );
-        } catch (error) {
-            console.warn('Could not save pilot records:', error);
-        }
-    }
 
-    getProfileKey(name) {
-        return name.trim().toLowerCase();
+            return true;
+        } catch (error) {
+            console.error('Could not save pilot records:', error);
+            return false;
+        }
     }
 
     getOrCreateProfile(name) {
-        const key = this.getProfileKey(name);
-
-        if (!this.profiles[key]) {
-            this.profiles[key] = {
-                name,
-                competitions: 0,
-                totalPoints: 0,
-                totalBeacons: 0,
-                totalStageWins: 0,
-                championshipTitles: 0,
-                secondPlaces: 0,
-                thirdPlaces: 0,
-                trophies: 0,
-                highestScore: 0,
-                aiTotals: {
-                    'ORBIT-7': { points: 0, beacons: 0, wins: 0 },
-                    'VERDANT-9': { points: 0, beacons: 0, wins: 0 }
-                },
-                history: []
-            };
-        }
-
-        this.profiles[key].name = name;
-
-        return this.profiles[key];
+        return createPilotProfile(this.profiles, name);
     }
 
     getProfile(name) {
-        return this.profiles[this.getProfileKey(name)] || null;
+        return getPilotProfile(this.profiles, name);
     }
 
     resetAllRecords() {
@@ -168,17 +260,18 @@ class BootScene extends Phaser.Scene {
 
         if (!confirmed) return;
 
-        this.profiles = {};
-
-        try {
-            localStorage.removeItem(STORAGE_KEY);
-        } catch (error) {
-            console.warn('Could not clear saved records:', error);
-        }
-
-        this.renderSetupOverlay();
-
-        window.alert('All saved records have been reset.');
+        resetProfileRecords(
+            () => localStorage.removeItem(STORAGE_KEY),
+            (message, error) => {
+                console.warn('Could not clear saved records:', error);
+                window.alert(message);
+            },
+            message => {
+                this.profiles = createProfileCollection();
+                this.renderSetupOverlay();
+                window.alert(message);
+            }
+        );
     }
 
     updateProfileDisplay(name, container) {
@@ -249,6 +342,13 @@ class BootScene extends Phaser.Scene {
             lines.push(
                 'PILOT: ' + profile.name,
                 '',
+                ...(profile.identityWarning ? [
+                    'LEGACY RECORD NOTICE',
+                    'Some older records may combine this pilot with an AI rival ' +
+                    'using the same callsign. Historical totals are preserved; ' +
+                    'new results use separate competitor identities.',
+                    ''
+                ] : []),
                 'CAREER STATISTICS',
                 'Competitions: ' + (profile.competitions || 0),
                 'Total points: ' + (profile.totalPoints || 0),
@@ -435,15 +535,17 @@ class BootScene extends Phaser.Scene {
     createNavigationButton() {
         this.homeButton = this.add.text(
             this.scale.width - 25,
-            112,
-            'MENU  ☰',
+            this.mobileDevice ? 116 : 112,
+            'MENU',
             {
                 fontFamily: 'Arial',
-                fontSize: '13px',
+                fontSize: this.mobileDevice ? '15px' : '13px',
                 fontStyle: 'bold',
                 color: '#8eeeff',
                 backgroundColor: '#123d59',
-                padding: { x: 13, y: 9 }
+                padding: this.mobileDevice
+                    ? { x: 16, y: 11 }
+                    : { x: 13, y: 9 }
             }
         )
             .setOrigin(1, 0)
@@ -466,44 +568,54 @@ class BootScene extends Phaser.Scene {
         });
     }
 
+
     openNavigationMenu() {
         if (this.navigationOpen) return;
 
         this.navigationOpen = true;
         this.gameStarted = false;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(false);
+
+        // Pause the Phaser scene, including its tweens and timers.
+        this.scene.pause();
 
         this.showResultsOverlay(
             'FLIGHT PAUSED',
             'Your flight has been paused.\n\n' +
             'Your current scores and collected beacons are preserved.',
-            [
-                {
-                    label: 'CONTINUE FLIGHT',
-                    callback: () => {
-                        this.navigationOpen = false;
-                        this.uiRoot.style.display = 'none';
-                        this.gameStarted = true;
-                    }
+            createPauseMenuActions({
+                continueFlight: () => {
+                    this.navigationOpen = false;
+                    this.uiRoot.style.display = 'none';
+                    this.gameStarted = true;
+                    this.updateFrameRateLimit();
+                    this.setMobileControlsActive(true);
+
+                    // Resume the Phaser scene.
+                    this.scene.resume();
                 },
-                {
-                    label: 'END GAME',
-                    callback: () => {
-                        this.navigationOpen = false;
-                        this.endGame();
-                    }
+                endGame: () => {
+                    this.navigationOpen = false;
+
+                    // Resume before ending the game.
+                    this.scene.resume();
+
+                    this.endGame();
                 },
-                {
-                    label: 'BACK TO HOME',
-                    callback: () => {
-                        this.navigationOpen = false;
-                        this.endCompetition();
-                        this.showStageSelection();
-                    }
+                home: () => {
+                    this.navigationOpen = false;
+
+                    // Resume before returning to the home screen.
+                    this.scene.resume();
+
+                    this.showStageSelection();
                 }
-            ],
+            }),
             true
         );
     }
+
 
     // =================================================
     // SETUP INTERFACE
@@ -516,7 +628,10 @@ class BootScene extends Phaser.Scene {
 
         parent.style.position = 'relative';
 
+        this.createMobileControls(parent);
+
         this.uiRoot = document.createElement('div');
+        this.uiRoot.className = 'game-ui-root';
 
         this.uiRoot.style.cssText = `
             position:absolute;
@@ -525,9 +640,8 @@ class BootScene extends Phaser.Scene {
             display:flex;
             align-items:center;
             justify-content:center;
-            padding:16px;
             box-sizing:border-box;
-            background:rgba(3,12,27,0.88);
+            background:rgba(3,12,27,0.98);
             font-family:Arial,sans-serif;
         `;
 
@@ -536,8 +650,352 @@ class BootScene extends Phaser.Scene {
         this.renderSetupOverlay();
     }
 
+    createMobileControls(parent) {
+        this.mobileFlightInput = createMobileFlightInputState();
+
+        this.mobileControls = document.createElement('div');
+        this.mobileControls.className = 'mobile-controls';
+        this.mobileControls.setAttribute('aria-label', 'Flight touch controls');
+        this.mobileControls.hidden = true;
+
+        this.mobileJoystick = document.createElement('div');
+        this.mobileJoystick.className = 'mobile-joystick';
+        this.mobileJoystick.setAttribute('role', 'group');
+        this.mobileJoystick.setAttribute('aria-label', 'Directional flight joystick');
+
+        const joystickRing = document.createElement('span');
+        joystickRing.className = 'mobile-joystick-ring';
+
+        this.mobileJoystickKnob = document.createElement('span');
+        this.mobileJoystickKnob.className = 'mobile-joystick-knob';
+
+        this.mobileJoystick.append(joystickRing, this.mobileJoystickKnob);
+
+        const actionStack = document.createElement('div');
+        actionStack.className = 'mobile-action-stack';
+
+        this.mobilePauseButton = document.createElement('button');
+        this.mobilePauseButton.type = 'button';
+        this.mobilePauseButton.className = 'mobile-control-button mobile-pause-button';
+        this.mobilePauseButton.textContent = 'PAUSE';
+        this.mobilePauseButton.setAttribute('aria-label', 'Pause flight');
+
+        this.mobileBoostButton = document.createElement('button');
+        this.mobileBoostButton.type = 'button';
+        this.mobileBoostButton.className = 'mobile-control-button mobile-boost-button';
+        this.mobileBoostButton.textContent = 'BOOST';
+        this.mobileBoostButton.setAttribute('aria-label', 'Hold to boost');
+        this.mobileBoostButton.setAttribute('aria-pressed', 'false');
+
+        actionStack.append(this.mobilePauseButton, this.mobileBoostButton);
+        this.mobileControls.append(this.mobileJoystick, actionStack);
+
+        this.rotateOverlay = document.createElement('div');
+        this.rotateOverlay.className = 'rotate-overlay';
+        this.rotateOverlay.setAttribute('aria-hidden', 'true');
+
+        const rotateCard = document.createElement('div');
+        rotateCard.className = 'rotate-card';
+
+        const rotateTitle = document.createElement('strong');
+        rotateTitle.textContent = 'ROTATE YOUR DEVICE';
+
+        const rotateMessage = document.createElement('span');
+        rotateMessage.textContent = 'UPDRAFT is designed for landscape flight.';
+
+        this.rotatePauseButton = document.createElement('button');
+        this.rotatePauseButton.type = 'button';
+        this.rotatePauseButton.className = 'rotate-pause-button';
+        this.rotatePauseButton.textContent = 'PAUSE FLIGHT';
+
+        this.rotatePauseButton.addEventListener('click', event => {
+            event.preventDefault();
+
+            if (this.isMobileFlightControlEnabled()) {
+                this.openNavigationMenu();
+            }
+        });
+
+        rotateCard.append(rotateTitle, rotateMessage, this.rotatePauseButton);
+        this.rotateOverlay.appendChild(rotateCard);
+
+        parent.append(this.mobileControls, this.rotateOverlay);
+
+        this.portraitMediaQuery = window.matchMedia
+            ? window.matchMedia('(orientation: portrait)')
+            : null;
+        this.viewportChangeHandler = () => this.updateOrientationOverlay();
+        this.scale.on('resize', this.viewportChangeHandler);
+
+        if (this.portraitMediaQuery &&
+            this.portraitMediaQuery.addEventListener) {
+            this.portraitMediaQuery.addEventListener(
+                'change',
+                this.viewportChangeHandler
+            );
+        } else if (this.portraitMediaQuery &&
+            this.portraitMediaQuery.addListener) {
+            this.portraitMediaQuery.addListener(this.viewportChangeHandler);
+        }
+
+        this.updateOrientationOverlay();
+
+        this.mobilePointerMoveHandler = event => {
+            if (event.pointerId !== this.mobileFlightInput.joystickPointerId) return;
+
+            event.preventDefault();
+            this.updateMobileJoystick(event);
+        };
+
+        this.mobilePointerEndHandler = event => {
+            const joystickReleased = releaseJoystickPointer(
+                this.mobileFlightInput,
+                event.pointerId
+            );
+            const boostReleased = releaseBoostPointer(
+                this.mobileFlightInput,
+                event.pointerId
+            );
+
+            if (!joystickReleased && !boostReleased) return;
+
+            event.preventDefault();
+
+            if (joystickReleased) this.resetMobileJoystickVisual();
+            if (boostReleased) this.updateMobileBoostButton();
+        };
+
+        window.addEventListener(
+            'pointermove',
+            this.mobilePointerMoveHandler,
+            { passive: false }
+        );
+        window.addEventListener(
+            'pointerup',
+            this.mobilePointerEndHandler,
+            { passive: false }
+        );
+        window.addEventListener(
+            'pointercancel',
+            this.mobilePointerEndHandler,
+            { passive: false }
+        );
+
+        this.mobileJoystick.addEventListener('pointerdown', event => {
+            if (!this.isMobileFlightControlEnabled()) return;
+            if (!beginJoystickPointer(this.mobileFlightInput, event.pointerId)) return;
+
+            event.preventDefault();
+            this.mobileJoystick.classList.add('is-active');
+
+            try {
+                this.mobileJoystick.setPointerCapture(event.pointerId);
+            } catch (error) {
+                // Window handlers keep tracking this pointer if capture fails.
+            }
+
+            this.updateMobileJoystick(event);
+        });
+
+        this.mobileJoystick.addEventListener(
+            'lostpointercapture',
+            this.mobilePointerEndHandler
+        );
+
+        this.mobileBoostButton.addEventListener('pointerdown', event => {
+            if (!this.isMobileFlightControlEnabled()) return;
+            if (!beginBoostPointer(this.mobileFlightInput, event.pointerId)) return;
+
+            event.preventDefault();
+            this.updateMobileBoostButton();
+
+            try {
+                this.mobileBoostButton.setPointerCapture(event.pointerId);
+            } catch (error) {
+                // Window handlers still release this pointer if capture fails.
+            }
+        });
+
+        this.mobileBoostButton.addEventListener(
+            'lostpointercapture',
+            this.mobilePointerEndHandler
+        );
+
+        this.mobilePauseButton.addEventListener('click', event => {
+            event.preventDefault();
+
+            if (this.isMobileFlightControlEnabled()) {
+                this.openNavigationMenu();
+            }
+        });
+
+        this.visibilityPauseController?.destroy();
+        this.visibilityPauseController = createFlightVisibilityController({
+            documentObject: document,
+            windowObject: window,
+            isFlightActive: () =>
+                this.gameStarted && !this.stageEnding && !this.navigationOpen,
+            resetInput: () => this.resetFlightInput(),
+            pauseFlight: () => {
+                this.scene.pause();
+                this.updateFrameRateLimit();
+            },
+            resumeFlight: () => {
+                this.scene.resume();
+                this.updateFrameRateLimit();
+            },
+            onFocusChange: focused => {
+                this.windowFocused = focused;
+                this.updateFrameRateLimit();
+            }
+        });
+    }
+
+    isMobileFlightControlEnabled() {
+        return this.gameStarted && !this.stageEnding && !this.navigationOpen;
+    }
+
+    updateFrameRateLimit() {
+        const loop = this.game && this.game.loop;
+        if (!loop || typeof loop.setFPSLimit !== 'function') return;
+
+        const frameLimit = getFrameLimit(
+            this.gameStarted && !this.stageEnding,
+            this.windowFocused
+        );
+
+        if (loop.fpsLimit !== frameLimit) {
+            loop.setFPSLimit(frameLimit);
+        }
+    }
+
+    setMobileControlsActive(active) {
+        const visible = this.mobileDevice && active;
+
+        this.mobileControls.hidden = !visible;
+        this.rotateOverlay.classList.toggle('is-active', visible);
+        this.updateOrientationOverlay();
+
+        if (!visible) this.resetMobileInput();
+    }
+
+    updateOrientationOverlay() {
+        if (!this.rotateOverlay) return;
+
+        const viewport = getViewportState(
+            window,
+            document,
+            this.portraitMediaQuery
+        );
+        const shouldShow = shouldShowRotateOverlay({
+            isTouchDevice: this.mobileDevice,
+            isFlightActive: Boolean(
+                this.mobileControls && !this.mobileControls.hidden &&
+                this.rotateOverlay.classList.contains('is-active')
+            ),
+            orientation: viewport.orientation
+        });
+
+        this.rotateOverlay.classList.toggle('is-portrait', shouldShow);
+        this.rotateOverlay.setAttribute('aria-hidden', String(!shouldShow));
+    }
+
+    updateMobileJoystick(event) {
+        const bounds = this.mobileJoystick.getBoundingClientRect();
+        const radius = Math.min(46, bounds.width * 0.34);
+        const offsetX = event.clientX - (bounds.left + bounds.width / 2);
+        const offsetY = event.clientY - (bounds.top + bounds.height / 2);
+        const distance = Math.hypot(offsetX, offsetY);
+        const scale = distance > radius ? radius / distance : 1;
+        const clampedX = offsetX * scale;
+        const clampedY = offsetY * scale;
+
+        if (!setJoystickDirection(
+            this.mobileFlightInput,
+            event.pointerId,
+            clampedX / radius,
+            clampedY / radius
+        )) return;
+
+        this.mobileJoystickKnob.style.transform =
+            'translate(calc(-50% + ' + clampedX + 'px), calc(-50% + ' +
+            clampedY + 'px))';
+    }
+
+    resetMobileJoystickVisual() {
+        this.mobileJoystick.classList.remove('is-active');
+        this.mobileJoystickKnob.style.transform = 'translate(-50%, -50%)';
+    }
+
+    updateMobileBoostButton() {
+        const pressed = this.mobileFlightInput.boostPointers.size > 0;
+
+        this.mobileBoostButton.classList.toggle('is-active', pressed);
+        this.mobileBoostButton.setAttribute('aria-pressed', String(pressed));
+    }
+
+    resetMobileInput() {
+        if (!this.mobileFlightInput) return;
+
+        const joystickPointerId = this.mobileFlightInput.joystickPointerId;
+        const boostPointerIds = [...this.mobileFlightInput.boostPointers];
+
+        resetMobileFlightInputState(this.mobileFlightInput);
+        this.resetMobileJoystickVisual();
+        this.updateMobileBoostButton();
+
+        this.releaseMobilePointerCapture(this.mobileJoystick, joystickPointerId);
+        boostPointerIds.forEach(pointerId => {
+            this.releaseMobilePointerCapture(this.mobileBoostButton, pointerId);
+        });
+    }
+
+    resetFlightInput() {
+        this.resetMobileInput();
+        this.input.keyboard.resetKeys();
+
+        if (this.flightInputState) {
+            this.flightInputState.left = false;
+            this.flightInputState.right = false;
+            this.flightInputState.up = false;
+            this.flightInputState.down = false;
+            this.flightInputState.keyboardBoost = false;
+            this.flightInputState.touchBoost = false;
+            this.flightInputState.joystickX = 0;
+            this.flightInputState.joystickY = 0;
+        }
+
+        if (this.flightInputResult) {
+            this.flightInputResult.horizontal = 0;
+            this.flightInputResult.vertical = 0;
+            this.flightInputResult.boostRequested = false;
+        }
+
+        this.boostActive = false;
+    }
+
+    releaseMobilePointerCapture(element, pointerId) {
+        if (
+            pointerId === null ||
+            !element ||
+            typeof element.releasePointerCapture !== 'function'
+        ) return;
+
+        try {
+            if (
+                typeof element.hasPointerCapture !== 'function' ||
+                element.hasPointerCapture(pointerId)
+            ) {
+                element.releasePointerCapture(pointerId);
+            }
+        } catch (error) {
+            // A pointer may already have been released by the browser.
+        }
+    }
+
     createPanel() {
         const panel = document.createElement('div');
+        panel.classList.add('game-panel');
 
         panel.style.cssText = `
             width:min(460px,100%);
@@ -580,47 +1038,73 @@ class BootScene extends Phaser.Scene {
         return button;
     }
 
+
     renderSetupOverlay() {
         this.uiRoot.replaceChildren();
 
         const panel = this.createPanel();
+        panel.classList.add('home-panel');
+        panel.style.position = 'relative';
+        panel.style.isolation = 'isolate';
+        panel.style.background =
+            'linear-gradient(145deg, #eaf7fc, #dceef7)';
+
+        const environmentLayer = document.createElement('div');
+        environmentLayer.className = 'home-environment-watermark';
+        environmentLayer.style.cssText = `
+            position:absolute;
+            inset:0;
+            z-index:0;
+            pointer-events:none;
+            border-radius:inherit;
+            background-position:center;
+            background-size:100% 100%;
+            background-repeat:no-repeat;
+        `;
+        panel.style.width = 'min(760px, 100%)';
+        panel.style.maxHeight = '95%';
+        panel.style.padding = '25px';
+
+        this.homeActivity = this.homeActivity || 'competition';
+        const homeModeSelection = createHomeModeSelection(
+            this.homeActivity,
+            this.flightMode
+        );
 
         const title = document.createElement('h2');
         title.textContent = 'UPDRAFT: THE SIGNAL RUN';
-        title.style.cssText =
-            'color:#73eaff;margin:0 0 10px;font-size:23px;';
+        title.className = 'home-title';
 
         const description = document.createElement('p');
         description.textContent =
-            'Choose your pilot name and flight mode.';
-        description.style.cssText =
-            'color:#c5dce9;font-size:14px;line-height:1.6;';
+            'Choose your pilot, prepare your saucer and take control of the skies.';
+        description.className = 'home-description';
+
+        const columns = document.createElement('div');
+        columns.className = 'home-columns';
+
+        // LEFT COLUMN: PILOT IDENTITY AND CAREER
+        const pilotCard = document.createElement('section');
+        pilotCard.className = 'home-card pilot-card';
+
+        const pilotHeading = document.createElement('h3');
+        pilotHeading.textContent = 'PILOT IDENTITY';
 
         const nameLabel = document.createElement('label');
         nameLabel.textContent = 'PILOT NAME';
-        nameLabel.style.cssText =
-            'display:block;text-align:left;margin:18px 0 7px;font-size:12px;font-weight:bold;color:#8eeeff;';
+        nameLabel.className = 'home-label';
+        nameLabel.htmlFor = 'pilot-name';
 
         const nameInput = document.createElement('input');
+        nameInput.id = 'pilot-name';
         nameInput.type = 'text';
         nameInput.maxLength = 16;
         nameInput.placeholder = 'Enter your pilot name';
         nameInput.value = this.playerName || 'PILOT';
-
-        nameInput.style.cssText = `
-            width:100%;
-            box-sizing:border-box;
-            padding:12px;
-            border-radius:7px;
-            border:1px solid #3c9dbb;
-            background:#071b2d;
-            color:white;
-            font-size:16px;
-        `;
+        nameInput.className = 'home-input';
 
         const profileInfo = document.createElement('p');
-        profileInfo.style.cssText =
-            'min-height:35px;text-align:left;color:#9bd9ec;font-size:11px;line-height:1.5;margin:9px 0;';
+        profileInfo.className = 'home-profile-info';
 
         this.updateProfileDisplay(nameInput.value, profileInfo);
 
@@ -628,136 +1112,340 @@ class BootScene extends Phaser.Scene {
             this.updateProfileDisplay(nameInput.value, profileInfo);
         });
 
-        const modeLabel = document.createElement('label');
-        modeLabel.textContent = 'FLIGHT MODE';
-        modeLabel.style.cssText =
-            'display:block;text-align:left;margin:15px 0 7px;font-size:12px;font-weight:bold;color:#8eeeff;';
-
-        const modeButton = this.makeButton(
-            this.flightMode === 'automated'
-                ? 'MODE: AUTOMATED'
-                : 'MODE: MANUAL',
-            () => {
-                this.flightMode =
-                    this.flightMode === 'automated'
-                        ? 'manual'
-                        : 'automated';
-
-                modeButton.textContent =
-                    this.flightMode === 'automated'
-                        ? 'MODE: AUTOMATED'
-                        : 'MODE: MANUAL';
-
-                modeDescription.textContent =
-                    this.flightMode === 'automated'
-                        ? 'All 10 stages play automatically in sequence.'
-                        : 'Choose any stage, replay stages and build your trophy record.';
-
-                stageLabel.style.display =
-                    this.flightMode === 'manual' ? 'block' : 'none';
-
-                stageSelect.style.display =
-                    this.flightMode === 'manual' ? 'block' : 'none';
-            }
+        const profileButton = this.makeButton(
+            'VIEW PILOT PROFILE',
+            () => this.showPilotProfile(nameInput.value)
         );
 
-        modeButton.style.background =
-            'linear-gradient(90deg,#146a91,#16466d)';
+        profileButton.classList.add('home-secondary-button');
 
-        const modeDescription = document.createElement('p');
-        modeDescription.textContent =
-            this.flightMode === 'automated'
-                ? 'All 10 stages play automatically in sequence.'
-                : 'Choose any stage, replay stages and build your trophy record.';
+        const pilotWatermark = document.createElement('div');
+        pilotWatermark.className = 'saucer-watermark player-watermark';
+        pilotWatermark.textContent = '\u25C9';
 
-        modeDescription.style.cssText =
-            'font-size:11px;color:#a8cbdc;line-height:1.5;text-align:left;';
+        pilotCard.append(
+            pilotWatermark,
+            pilotHeading,
+            nameLabel,
+            nameInput,
+            profileInfo,
+            profileButton
+        );
+
+        // RIGHT COLUMN: COMPETITION AND PRACTICE
+        const activityCard = document.createElement('section');
+        activityCard.className = 'home-card activity-card';
+
+        const activityHeading = document.createElement('h3');
+        activityHeading.textContent = 'FLIGHT PREPARATION';
+
+        const activityDescription = document.createElement('p');
+        activityDescription.className = 'home-activity-description';
+
+        const activityButtons = document.createElement('div');
+        activityButtons.className = 'home-activity-buttons';
+        activityButtons.setAttribute('role', 'group');
+        activityButtons.setAttribute('aria-label', 'Flight activity');
+
+        const championshipButton = this.makeButton(
+            'CHAMPIONSHIP',
+            () => selectActivity('competition')
+        );
+
+        const practiceButton = this.makeButton(
+            'PRACTICE MODE',
+            () => selectActivity('practice')
+        );
+
+        championshipButton.classList.add('home-activity-button');
+        practiceButton.classList.add('home-activity-button');
+
+        activityButtons.append(
+            championshipButton,
+            practiceButton
+        );
+
+        const modeLabel = document.createElement('p');
+        modeLabel.textContent = 'COMPETITION FORMAT';
+        modeLabel.className = 'home-label';
+        modeLabel.id = 'home-format-label';
+
+        const formatSelector = document.createElement('div');
+        formatSelector.className = 'home-format-selector';
+        formatSelector.setAttribute('role', 'group');
+        formatSelector.setAttribute('aria-labelledby', modeLabel.id);
+
+        const formatButtons = document.createElement('div');
+        formatButtons.className = 'home-format-buttons';
+
+        const createFormatButton = (label, description, flightMode) => {
+            const button = this.makeButton(
+                label,
+                () => selectFlightMode(flightMode)
+            );
+            const hint = document.createElement('span');
+
+            button.classList.add('home-format-button');
+            button.setAttribute('aria-label', `${label}. ${description}`);
+            hint.className = 'home-format-hint';
+            hint.textContent = description;
+            button.appendChild(hint);
+
+            return button;
+        };
+
+        const automatedButton = createFormatButton(
+            'AUTOMATED',
+            'Sequential stages.',
+            'automated'
+        );
+        const manualButton = createFormatButton(
+            'MANUAL',
+            'Choose your stages.',
+            'manual'
+        );
+
+        formatButtons.append(automatedButton, manualButton);
+        formatSelector.append(modeLabel, formatButtons);
 
         const stageLabel = document.createElement('label');
-        stageLabel.textContent = 'SELECT YOUR STARTING STAGE';
-        stageLabel.style.cssText =
-            'display:block;text-align:left;margin:15px 0 7px;font-size:12px;font-weight:bold;color:#8eeeff;';
+        stageLabel.textContent = 'SELECT STARTING STAGE';
+        stageLabel.className = 'home-label';
 
         const stageSelect = document.createElement('select');
-
-        stageSelect.style.cssText = `
-            width:100%;
-            box-sizing:border-box;
-            padding:12px;
-            border-radius:7px;
-            border:1px solid #3c9dbb;
-            background:#071b2d;
-            color:white;
-            font-size:14px;
-        `;
+        stageSelect.className = 'home-input';
 
         STAGES.forEach((stage, index) => {
             const option = document.createElement('option');
             option.value = String(index);
             option.textContent =
                 'STAGE ' + (index + 1) + ' — ' + stage.name;
+
             stageSelect.appendChild(option);
         });
 
         stageSelect.value = String(this.selectedStageIndex);
 
-        stageLabel.style.display =
-            this.flightMode === 'manual' ? 'block' : 'none';
+        const rivalWatermark = document.createElement('div');
+        rivalWatermark.className = 'saucer-watermark orbit-watermark';
+        rivalWatermark.textContent = '\u25C9';
 
-        stageSelect.style.display =
-            this.flightMode === 'manual' ? 'block' : 'none';
+        const rivalTwoWatermark = document.createElement('div');
+        rivalTwoWatermark.className = 'saucer-watermark verdant-watermark';
+        rivalTwoWatermark.textContent = '\u25C9';
 
-        const controls = document.createElement('p');
-        controls.textContent = 'CONTROLS: W A S D or ARROW KEYS';
-        controls.style.cssText =
-            'font-size:11px;color:#9bb9ca;margin-top:17px;';
+        activityCard.append(
+            rivalWatermark,
+            rivalTwoWatermark,
+            activityHeading,
+            activityButtons,
+            activityDescription,
+            formatSelector,
+            stageLabel,
+            stageSelect
+        );
 
-        const startButton = this.makeButton('START FLIGHT', () => {
-            this.selectedStageIndex = Number(stageSelect.value);
-            this.beginGame(nameInput.value);
+        columns.append(pilotCard, activityCard);
+
+        // BOTTOM ACTIONS
+        const controls = document.createElement('div');
+        controls.className = 'home-controls';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', 'Flight control instructions');
+        getHomeControlInstructions(this.mobileDevice).forEach(instruction => {
+            const item = document.createElement('span');
+            item.className = 'home-control-item';
+            item.textContent = instruction;
+            controls.appendChild(item);
         });
+
+        const actionRow = document.createElement('div');
+        actionRow.className = 'home-action-row';
+
+        const startButton = this.makeButton(
+            'START FLIGHT',
+            () => {
+                const launch = homeModeSelection.getLaunchSelection(
+                    stageSelect.value
+                );
+
+                this.selectedStageIndex = launch.selectedStageIndex;
+                launchHomeSelection(launch, {
+                    startChampionship: (flightMode) => {
+                        this.flightMode = flightMode;
+                        this.beginGame(nameInput.value);
+                    },
+                    startPractice: () => this.beginPractice(nameInput.value)
+                });
+            }
+        );
+
+        startButton.classList.add('home-start-button');
 
         const resetButton = this.makeButton(
             'RESET ALL RECORDS',
             () => this.resetAllRecords()
         );
 
-        resetButton.style.background =
-            'linear-gradient(90deg,#7c3030,#51202c)';
-        resetButton.style.borderColor = '#ff8585';
+        resetButton.classList.add('home-reset-button');
 
+        actionRow.append(startButton, resetButton);
 
-        const profileButton = this.makeButton(
-            'VIEW PILOT PROFILE',
-            () => this.showPilotProfile(nameInput.value)
-        );
-
-        profileButton.style.background =
-            'linear-gradient(90deg,#146a91,#16466d)';
+        [title, description, columns, controls, actionRow].forEach(element => {
+            element.style.position = 'relative';
+            element.style.zIndex = '1';
+        });
 
         panel.append(
+            environmentLayer,
             title,
             description,
-            nameLabel,
-            nameInput,
-            profileInfo,
-            profileButton,
-            modeLabel,
-            modeButton,
-            modeDescription,
-            stageLabel,
-            stageSelect,
+            columns,
             controls,
-            startButton,
-            resetButton
+            actionRow
         );
-
 
         this.uiRoot.appendChild(panel);
 
+        this.time.delayedCall(100, () => {
+            const renderer = this.game.renderer;
+
+            if (!renderer || typeof renderer.snapshot !== 'function') {
+                return;
+            }
+
+            const titleObjects = this.children.list.filter(object =>
+                object.type === 'Text' &&
+                (
+                    object.text === 'UPDRAFT: THE SIGNAL RUN' ||
+                    object.text === 'THE SKY IS CALLING'
+                )
+            );
+
+            const hiddenForSnapshot = [
+                this.homeButton,
+                this.stageText,
+                this.scoreText,
+                this.leaderboardPanel,
+                this.messageText,
+                this.boostPanel,
+                this.boostLabel,
+                this.boostBarBackground,
+                this.boostBar,
+                this.navigationPanel,
+                this.navigationLabel,
+                this.navigationDetail,
+                ...(this.windLabelTexts || []),
+                ...titleObjects
+            ].filter(Boolean);
+
+            const previousVisibility = hiddenForSnapshot.map(
+                object => object.visible
+            );
+
+            hiddenForSnapshot.forEach(object => {
+                object.setVisible(false);
+            });
+
+            renderer.snapshot((image) => {
+                hiddenForSnapshot.forEach((object, index) => {
+                    if (object && object.active) {
+                        object.setVisible(previousVisibility[index]);
+                    }
+                });
+
+                if (!image || !image.src || !environmentLayer.isConnected) {
+                    return;
+                }
+
+                environmentLayer.style.backgroundImage = `
+                    linear-gradient(
+                        rgba(255,255,255,0.40),
+                        rgba(255,255,255,0.40)
+                    ),
+                    url("${image.src}")
+                `;
+            }, 'image/png');
+        });
         this.uiNameInput = nameInput;
         this.uiStageSelect = stageSelect;
+
+        const selectActivity = (activity) => {
+            const state = homeModeSelection.selectActivity(activity);
+            this.homeActivity = state.activity;
+            updateHomeControls();
+        };
+
+        const selectFlightMode = (flightMode) => {
+            const state = homeModeSelection.selectFormat(flightMode);
+            this.flightMode = state.flightMode;
+            updateHomeControls();
+        };
+
+        const updateHomeControls = () => {
+            const state = homeModeSelection.getState();
+            const isPractice = state.activity === 'practice';
+
+            championshipButton.classList.toggle(
+                'home-selected',
+                state.activitySelected.competition
+            );
+            championshipButton.setAttribute(
+                'aria-pressed',
+                String(state.activitySelected.competition)
+            );
+
+            practiceButton.classList.toggle(
+                'home-selected',
+                state.activitySelected.practice
+            );
+            practiceButton.setAttribute(
+                'aria-pressed',
+                String(state.activitySelected.practice)
+            );
+
+            activityDescription.textContent = isPractice
+                ? 'Train on any stage; practice never changes official records, trophies or championship totals.'
+                : 'Compete for stage victories, championship titles and permanent career records.';
+
+            formatSelector.style.display =
+                state.showFormatSelector ? 'grid' : 'none';
+            formatSelector.setAttribute(
+                'aria-hidden',
+                String(!state.showFormatSelector)
+            );
+
+            automatedButton.classList.toggle(
+                'home-selected',
+                state.formatSelected.automated
+            );
+            automatedButton.setAttribute(
+                'aria-pressed',
+                String(state.formatSelected.automated)
+            );
+            manualButton.classList.toggle(
+                'home-selected',
+                state.formatSelected.manual
+            );
+            manualButton.setAttribute(
+                'aria-pressed',
+                String(state.formatSelected.manual)
+            );
+
+            stageLabel.style.display =
+                state.showStageSelector
+                    ? 'block'
+                    : 'none';
+
+            stageSelect.style.display =
+                state.showStageSelector
+                    ? 'block'
+                    : 'none';
+        };
+
+        updateHomeControls();
     }
+
 
     // =================================================
     // RESULTS INTERFACE
@@ -787,48 +1475,38 @@ class BootScene extends Phaser.Scene {
 
         panel.append(title, description);
 
-        buttons.forEach(item => {
-            panel.appendChild(
-                this.makeButton(item.label, item.callback)
-            );
+        const resultsActions = composeResultsActions(buttons, includeCancel, {
+            cancel: () => {
+                this.navigationOpen = false;
+                this.uiRoot.style.display = 'none';
+                this.gameStarted = true;
+                this.updateFrameRateLimit();
+                this.setMobileControlsActive(true);
+                this.scene.resume();
+            },
+            home: () => this.showStageSelection(),
+            exit: () => window.location.reload()
         });
 
-        if (includeCancel) {
-            const cancelButton = this.makeButton(
-                'CANCEL — CONTINUE FLIGHT',
-                () => {
-                    this.navigationOpen = false;
-                    this.uiRoot.style.display = 'none';
-                    this.gameStarted = true;
-                }
-            );
+        resultsActions.forEach(item => {
+            const button = this.makeButton(item.label, item.callback);
 
-            cancelButton.style.background =
-                'linear-gradient(90deg,#475569,#26384c)';
+            if (
+                item.navigationRole === 'cancel' ||
+                item.navigationRole === 'home'
+            ) {
+                button.style.background =
+                    'linear-gradient(90deg,#475569,#26384c)';
+            }
 
-            panel.appendChild(cancelButton);
-        } else {
-            const homeButton = this.makeButton(
-                'BACK TO HOME',
-                () => this.showStageSelection()
-            );
+            if (item.navigationRole === 'exit') {
+                button.style.background =
+                    'linear-gradient(90deg,#8b3030,#521c2b)';
+                button.style.borderColor = '#ff8585';
+            }
 
-            homeButton.style.background =
-                'linear-gradient(90deg,#475569,#26384c)';
-
-            panel.appendChild(homeButton);
-
-            const exitButton = this.makeButton(
-                'EXIT GAME',
-                () => window.location.reload()
-            );
-
-            exitButton.style.background =
-                'linear-gradient(90deg,#8b3030,#521c2b)';
-            exitButton.style.borderColor = '#ff8585';
-
-            panel.appendChild(exitButton);
-        }
+            panel.appendChild(button);
+        });
 
         this.uiRoot.appendChild(panel);
         this.uiRoot.style.display = 'flex';
@@ -841,6 +1519,9 @@ class BootScene extends Phaser.Scene {
     beginGame(name) {
         this.unlockAudio();
 
+        this.isPracticeMode = false;
+        this.isPracticeReplay = false;
+
         this.playerName =
             name.trim().replace(/[<>]/g, '').slice(0, 16) || 'PILOT';
 
@@ -852,9 +1533,9 @@ class BootScene extends Phaser.Scene {
             startedAt: new Date().toISOString(),
             completedStages: [],
             stageWins: {
-                [this.playerName]: 0,
-                'ORBIT-7': 0,
-                'VERDANT-9': 0
+                [COMPETITOR_IDS.PLAYER]: 0,
+                [COMPETITOR_IDS.ORBIT_7]: 0,
+                [COMPETITOR_IDS.VERDANT_9]: 0
             },
             stageHistory: [],
             ended: false
@@ -874,10 +1555,47 @@ class BootScene extends Phaser.Scene {
 
         this.navigationOpen = false;
 
-        this.currentStageIndex =
-            this.flightMode === 'automated'
-                ? 0
-                : this.selectedStageIndex;
+        this.currentStageIndex = getCompetitionStartStageIndex(
+            this.flightMode,
+            this.selectedStageIndex
+        );
+
+        this.uiRoot.style.display = 'none';
+
+        this.startStage(this.currentStageIndex);
+    }
+
+    beginPractice(name) {
+        this.unlockAudio();
+
+        this.isPracticeMode = true;
+        this.isPracticeReplay = false;
+
+        this.playerName =
+            name.trim().replace(/[<>]/g, '').slice(0, 16) || 'PILOT';
+
+        // Practice must never reset official career statistics.
+        // Only temporary stage statistics are reset.
+        this.competitors.forEach(competitor => {
+            competitor.stageScore = 0;
+            competitor.stageCollected = 0;
+            competitor.isCollecting = false;
+            competitor.velocityX = 0;
+            competitor.velocityY = 0;
+        });
+
+        this.player.competitorName = this.playerName;
+        this.player.nameLabel.setText(this.playerName);
+
+        this.navigationOpen = false;
+
+        this.currentStageIndex = Math.max(
+            0,
+            Math.min(
+                STAGES.length - 1,
+                Number(this.selectedStageIndex) || 0
+            )
+        );
 
         this.uiRoot.style.display = 'none';
 
@@ -891,12 +1609,22 @@ class BootScene extends Phaser.Scene {
         }
     }
 
+
+
     recordStageResult(stage, standings) {
+        // Practice sessions must never create official stage records.
+        if (this.isPracticeMode || this.isPracticeReplay) return;
+
         if (!this.competition) return;
 
-        if (this.competition.completedStages.includes(this.currentStageIndex)) {
-            // A replay is recorded as a new result, but the stage index
-            // remains available for history and trophy calculations.
+        // A completed stage can only contribute once to
+        // the official championship results.
+        if (
+            this.competition.completedStages.includes(
+                this.currentStageIndex
+            )
+        ) {
+            return;
         }
 
         const winningScore = standings[0].stageScore;
@@ -905,20 +1633,28 @@ class BootScene extends Phaser.Scene {
             competitor => competitor.stageScore === winningScore
         );
 
+        // Keep stage victories temporary until the championship
+        // has been completed.
         winners.forEach(winner => {
             winner.stageWins++;
 
-            this.competition.stageWins[winner.competitorName] =
-                (this.competition.stageWins[winner.competitorName] || 0) + 1;
+            this.competition.stageWins[winner.competitorId] =
+                (this.competition.stageWins[winner.competitorId] || 0) + 1;
         });
 
-        this.competition.completedStages.push(this.currentStageIndex);
+        this.competition.completedStages.push(
+            this.currentStageIndex
+        );
 
         const result = {
             stage: this.currentStageIndex + 1,
             stageName: stage.name,
-            winners: winners.map(winner => winner.competitorName),
+            winners: winners.map(
+                winner => winner.competitorName
+            ),
+            winnerIds: winners.map(winner => winner.competitorId),
             standings: standings.map(competitor => ({
+                competitorId: competitor.competitorId,
                 name: competitor.competitorName,
                 points: competitor.stageScore,
                 beacons: competitor.stageCollected
@@ -926,59 +1662,32 @@ class BootScene extends Phaser.Scene {
             date: new Date().toISOString()
         };
 
+        // Store the result temporarily in this competition.
+        // Permanent profile updates happen only after
+        // a complete championship.
         this.competition.stageHistory.push(result);
-
-        const profile = this.getOrCreateProfile(this.playerName);
-
-        profile.totalStageWins =
-            (profile.totalStageWins || 0) +
-            winners.filter(winner => winner === this.player).length;
-
-        profile.trophies =
-            (profile.trophies || 0) +
-            winners.filter(winner => winner === this.player).length;
-
-        profile.totalPoints += this.player.stageScore;
-        profile.totalBeacons += this.player.stageCollected;
-        profile.highestScore = Math.max(
-            profile.highestScore,
-            this.player.score
-        );
-
-        ['ORBIT-7', 'VERDANT-9'].forEach(name => {
-            const rival = this.competitors.find(
-                competitor => competitor.competitorName === name
-            );
-
-            if (!profile.aiTotals[name]) {
-                profile.aiTotals[name] = {
-                    points: 0,
-                    beacons: 0,
-                    wins: 0
-                };
-            }
-
-            profile.aiTotals[name].points += rival.stageScore;
-            profile.aiTotals[name].beacons += rival.stageCollected;
-
-            if (winners.includes(rival)) {
-                profile.aiTotals[name].wins++;
-            }
-        });
-
-        profile.history.push(result);
-
-        this.saveProfiles();
     }
 
 
+
+
+
+
     endCompetition() {
-        if (!this.competition || this.competitionSaved) return;
+        // Practice must never save, discard or modify
+        // official championship records.
+        if (this.isPracticeMode || this.isPracticeReplay) {
+            return [...this.competitors].sort((a, b) => {
+                if (b.stageScore !== a.stageScore) {
+                    return b.stageScore - a.stageScore;
+                }
 
-        const profile = this.getOrCreateProfile(this.playerName);
-
-        profile.competitions++;
-        profile.history = profile.history || [];
+                return b.stageCollected - a.stageCollected;
+            });
+        }
+        if (!this.competition || this.competitionSaved) {
+            return;
+        }
 
         const finalStandings = [...this.competitors].sort((a, b) => {
             if (b.stageWins !== a.stageWins) {
@@ -994,48 +1703,40 @@ class BootScene extends Phaser.Scene {
 
         const playerPosition = finalStandings.indexOf(this.player);
 
-        const completedStageTen =
-            this.competition.completedStages.includes(9);
+        // A championship is official only after all ten
+        // distinct stages have been completed.
+        const championshipComplete =
+            this.competition.completedStages.length === STAGES.length;
 
-        if (
-            completedStageTen &&
-            playerPosition === 0
-        ) {
-            profile.championshipTitles++;
+        if (!championshipComplete) {
+            // Discard incomplete competition results.
+            // Do not modify or create a permanent pilot profile.
+            this.competition.stageHistory = [];
+            this.competition.ended = true;
+            this.competitionSaved = true;
+
+            return finalStandings;
         }
 
-        if (playerPosition === 1) profile.secondPlaces++;
-        if (playerPosition === 2) profile.thirdPlaces++;
+        // Keep the result available for a retry if persistent saving fails.
+        const saveSucceeded = commitChampionshipResult(
+            this,
+            finalStandings,
+            playerPosition
+        );
 
-        const summary = {
-            pilotName: this.playerName,
-            mode: this.competition.mode,
-            points: this.player.score,
-            beacons: this.player.collected,
-            stageWins: this.player.stageWins,
-            completedStages: this.competition.completedStages.length,
-            finalPosition: playerPosition + 1,
-            date: new Date().toISOString(),
-            standings: finalStandings.map(competitor => ({
-                name: competitor.competitorName,
-                points: competitor.score,
-                beacons: competitor.collected,
-                stageWins: competitor.stageWins
-            }))
-        };
+        if (!saveSucceeded) {
+            console.error(
+                'Championship records were restored because saving failed.'
+            );
 
-        profile.competitionsHistory =
-            profile.competitionsHistory || [];
-
-        profile.competitionsHistory.push(summary);
-
-        this.saveProfiles();
-
-        this.competitionSaved = true;
-        this.competition.ended = true;
+            return finalStandings;
+        }
 
         return finalStandings;
     }
+
+
 
 
     endGame() {
@@ -1044,33 +1745,82 @@ class BootScene extends Phaser.Scene {
         this.gameStarted = false;
         this.stageEnding = true;
         this.navigationOpen = false;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(false);
 
-        const standings = this.endCompetition() ||
-            [...this.competitors].sort((a, b) => b.score - a.score);
+        const practiceSession =
+            this.isPracticeMode || this.isPracticeReplay;
 
-        const lines = standings.map((competitor, index) =>
-            (index + 1) + '. ' +
-            competitor.competitorName +
-            ' — ' + competitor.score +
-            ' PTS — ' +
-            competitor.stageWins +
-            ' STAGE WINS'
-        );
+        let standings;
+
+        if (practiceSession) {
+            standings = [...this.competitors].sort((a, b) => {
+                if (b.stageScore !== a.stageScore) {
+                    return b.stageScore - a.stageScore;
+                }
+
+                return b.stageCollected - a.stageCollected;
+            });
+        } else {
+            standings = this.endCompetition() ||
+                [...this.competitors].sort((a, b) => b.score - a.score);
+        }
+
+        const saveFailed =
+            !practiceSession &&
+            this.competitionSaveFailed === true;
+
+        const lines = standings.map((competitor, index) => {
+            if (practiceSession) {
+                return (index + 1) + '. ' +
+                    competitor.competitorName +
+                    ' - ' + competitor.stageScore +
+                    ' PTS - ' +
+                    competitor.stageCollected +
+                    ' BEACONS';
+            }
+
+            return (index + 1) + '. ' +
+                competitor.competitorName +
+                ' - ' + competitor.score +
+                ' PTS - ' +
+                competitor.stageWins +
+                ' STAGE WINS';
+        });
+
+        const championshipComplete =
+            this.competition &&
+            this.competition.completedStages.length === STAGES.length;
+
+        const resultMessage = practiceSession
+            ? 'YOUR PRACTICE SESSION HAS ENDED.\n\n' +
+              'PRACTICE STAGE RESULTS\n\n' +
+              lines.join('\n') +
+              '\n\nNo official career points, trophies or competition records were changed.'
+            : 'YOUR COMPETITION HAS ENDED.\n\n' +
+              'FINAL STANDINGS\n\n' +
+              lines.join('\n') +
+              (
+                  saveFailed
+                      ? '\n\nWARNING: YOUR CHAMPIONSHIP RECORDS COULD NOT BE SAVED.\n\nYour results are still available. Retry saving before leaving this screen.'
+                      : championshipComplete
+                          ? '\n\nYour completed championship results have been saved.'
+                          : '\n\nThis competition was incomplete. No permanent career record was created.'
+              );
+
+        const buttons = createEndGameButtons(saveFailed, {
+            retry: () => this.endGame(),
+            home: () => {
+                this.isPracticeMode = false;
+                this.isPracticeReplay = false;
+                this.showStageSelection();
+            }
+        });
 
         this.showResultsOverlay(
-            'GAME ENDED',
-            'YOUR COMPETITION HAS ENDED.\n\n' +
-            'FINAL STANDINGS\n\n' +
-            lines.join('\n') +
-            '\n\nYour results have been saved.',
-            [
-                {
-                    label: 'NEW GAME',
-                    callback: () => {
-                        this.showStageSelection();
-                    }
-                }
-            ]
+            practiceSession ? 'PRACTICE ENDED' : 'GAME ENDED',
+            resultMessage,
+            buttons
         );
     }
 
@@ -1080,16 +1830,45 @@ class BootScene extends Phaser.Scene {
         this.gameStarted = false;
         this.stageEnding = false;
         this.navigationOpen = false;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(false);
 
-        if (this.competition && !this.competitionSaved) {
+        const practiceSession =
+            this.isPracticeMode || this.isPracticeReplay;
+
+        // Never end or save an official competition
+        // merely because the player is leaving practice.
+        if (
+            !practiceSession &&
+            this.competition &&
+            !this.competitionSaved
+        ) {
             this.endCompetition();
+
+            // Do not leave the competition screen if career saving failed.
+            if (this.competitionSaveFailed === true) {
+                this.showResultsOverlay(
+                    'CAREER SAVE FAILED',
+                    'Your championship results could not be saved. Your records have been protected. Retry the save before leaving this screen.',
+                    [
+                        {
+                            label: 'RETRY SAVE',
+                            callback: () => this.showChampionshipFinal()
+                        }
+                    ]
+                );
+
+                return;
+            }
         }
 
+        // Clear practice flags only after protecting
+        // the official competition from practice cleanup.
+        this.isPracticeMode = false;
+        this.isPracticeReplay = false;
+
         this.beacons.forEach(beacon => {
-            if (beacon.visual && beacon.visual.active) {
-                this.tweens.killTweensOf(beacon.visual);
-                beacon.visual.destroy();
-            }
+            destroyBeaconVisual(this.tweens, beacon);
 
             beacon.collecting = false;
         });
@@ -1113,19 +1892,27 @@ class BootScene extends Phaser.Scene {
     showManualStagePicker() {
         this.gameStarted = false;
         this.stageEnding = false;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(false);
+
+        const practiceSession =
+            this.isPracticeMode || this.isPracticeReplay;
 
         this.uiRoot.replaceChildren();
 
         const panel = this.createPanel();
 
         const title = document.createElement('h2');
-        title.textContent = 'SELECT YOUR NEXT STAGE';
+        title.textContent = practiceSession
+            ? 'SELECT A PRACTICE STAGE'
+            : 'SELECT YOUR NEXT STAGE';
         title.style.cssText =
             'color:#73eaff;margin:0 0 12px;font-size:21px;';
 
         const description = document.createElement('p');
-        description.textContent =
-            'Choose any stage. Your competition scores and trophy count will continue accumulating.';
+        description.textContent = practiceSession
+            ? 'Choose any of the 10 stages. Practice results will not affect your official competition scores, trophies or career records.'
+            : 'Choose any stage. Your competition scores and trophy count will continue accumulating.';
         description.style.cssText =
             'color:#c5dce9;font-size:12px;line-height:1.6;';
 
@@ -1148,7 +1935,7 @@ class BootScene extends Phaser.Scene {
             option.value = String(index);
             option.textContent =
                 'STAGE ' + (index + 1) +
-                ' — ' + stage.name +
+                ' - ' + stage.name +
                 ' (' + stage.beacons + ' BEACONS)';
             select.appendChild(option);
         });
@@ -1158,20 +1945,35 @@ class BootScene extends Phaser.Scene {
         panel.append(title, description, select);
 
         panel.appendChild(
-            this.makeButton('START SELECTED STAGE', () => {
-                this.currentStageIndex = Number(select.value);
-                this.startStage(this.currentStageIndex);
-                this.uiRoot.style.display = 'none';
-            })
+            this.makeButton(
+                practiceSession
+                    ? 'START PRACTICE STAGE'
+                    : 'START SELECTED STAGE',
+                () => {
+                    this.currentStageIndex = Number(select.value);
+
+                    // Keep every stage selected from a practice
+                    // stage picker inside practice mode.
+                    if (practiceSession) {
+                        this.isPracticeMode = true;
+                        this.isPracticeReplay = false;
+                    }
+
+                    this.startStage(this.currentStageIndex);
+                    this.uiRoot.style.display = 'none';
+                }
+            )
         );
 
         panel.appendChild(
-            this.makeButton('END GAME', () => this.endGame())
+            this.makeButton(
+                practiceSession ? 'END PRACTICE' : 'END GAME',
+                () => this.endGame()
+            )
         );
 
         panel.appendChild(
             this.makeButton('BACK TO HOME', () => {
-                this.endCompetition();
                 this.showStageSelection();
             })
         );
@@ -1185,6 +1987,7 @@ class BootScene extends Phaser.Scene {
     // =================================================
 
 
+
     startStage(index) {
         this.cancelPendingTransition();
 
@@ -1196,6 +1999,15 @@ class BootScene extends Phaser.Scene {
 
         const stage = STAGES[this.currentStageIndex];
 
+        // Determine whether this stage is an official attempt
+        // or a practice replay.
+        this.isPracticeReplay = !this.isPracticeMode && Boolean(
+            this.competition &&
+            this.competition.completedStages.includes(
+                this.currentStageIndex
+            )
+        );
+
         // Hide setup, results and selection screens.
         if (this.uiRoot) {
             this.uiRoot.style.display = 'none';
@@ -1204,19 +2016,18 @@ class BootScene extends Phaser.Scene {
         this.navigationOpen = false;
         this.stageEnding = false;
         this.gameStarted = true;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(true);
 
         // Remove old beacons and their animations.
         this.beacons.forEach(beacon => {
-            if (beacon.visual && beacon.visual.active) {
-                this.tweens.killTweensOf(beacon.visual);
-                beacon.visual.destroy();
-            }
+            destroyBeaconVisual(this.tweens, beacon);
         });
 
         this.beacons = [];
 
         // Reset stage-specific competitor statistics.
-        // Preserve cumulative scores and trophies.
+        // Preserve cumulative official scores and trophies.
         this.competitors.forEach(competitor => {
             competitor.isCollecting = false;
             competitor.velocityX = 0;
@@ -1228,10 +2039,11 @@ class BootScene extends Phaser.Scene {
         const width = this.scale.width;
         const height = this.scale.height;
 
-        this.player.setPosition(width * 0.50, height * 0.62);
-        this.rivalOne.setPosition(width * 0.23, height * 0.31);
-        this.rivalTwo.setPosition(width * 0.77, height * 0.31);
-        // Give each AI rival a fresh behaviour profile for this stage.
+        this.player.setPosition(width * 0.50, height * 0.61);
+        this.rivalOne.setPosition(width * 0.24, height * 0.61);
+        this.rivalTwo.setPosition(width * 0.76, height * 0.61);
+
+        // Give each AI rival a fresh behaviour profile.
         this.configureRivalAI(this.rivalOne, 'aggressive');
         this.configureRivalAI(this.rivalTwo, 'tactical');
 
@@ -1242,11 +2054,17 @@ class BootScene extends Phaser.Scene {
         this.playerVelocityX = 0;
         this.playerVelocityY = 0;
 
+        // Human pilot boost system.
+        this.boostEnergy = 100;
+        this.boostActive = false;
+        this.boostNeedsRelease = false;
+        this.boostRechargeRate = 16;
+
         // Generate the correct number of beacons.
         this.createBeacons(width, height, stage.beacons);
-
-        // Display the selected stage information.
+        // Display stage information and identify practice attempts.
         this.messageText.setText(
+            (this.isPracticeReplay ? 'PRACTICE REPLAY — ' : '') +
             'STAGE ' + (this.currentStageIndex + 1) + ': ' +
             stage.name.toUpperCase() +
             '\n' + stage.beacons +
@@ -1263,16 +2081,15 @@ class BootScene extends Phaser.Scene {
         });
     }
 
-
-
     checkStageCompletion() {
         if (this.stageEnding) return;
         if (!this.beacons.length) return;
-
         if (!this.beacons.every(beacon => beacon.collected)) return;
 
         this.stageEnding = true;
         this.gameStarted = false;
+        this.updateFrameRateLimit();
+        this.setMobileControlsActive(false);
 
         const stage = STAGES[this.currentStageIndex];
 
@@ -1286,15 +2103,64 @@ class BootScene extends Phaser.Scene {
             competitor => competitor.stageScore === winningScore
         );
 
+        const standingsText = standings.map((competitor, index) =>
+            (index + 1) + '. ' +
+            competitor.competitorName +
+            ' - ' + competitor.stageScore + ' PTS'
+        ).join('\n');
+
+        // Standalone practice and practice replays must never
+        // enter the official championship results process.
+        if (this.isPracticeMode || this.isPracticeReplay) {
+            const practiceLeader = winners
+                .map(winner => winner.competitorName)
+                .join(', ');
+
+            this.showResultsOverlay(
+                'PRACTICE COMPLETE',
+                'STAGE ' + (this.currentStageIndex + 1) +
+                ' - ' + stage.name +
+                '\n\nPRACTICE LEADER: ' + practiceLeader +
+                '\n\nPRACTICE STANDINGS\n\n' +
+                standingsText +
+                '\n\nNo official championship points, victories or trophies were changed.',
+                [
+                    {
+                        label: 'REPLAY THIS STAGE',
+                        callback: () => {
+                            this.startStage(this.currentStageIndex);
+                            this.uiRoot.style.display = 'none';
+                        }
+                    },
+                    {
+                        label: 'CHOOSE ANOTHER STAGE',
+                        callback: () => this.showManualStagePicker()
+                    },
+                    {
+                        label: 'END PRACTICE',
+                        callback: () => this.endGame()
+                    }
+                ]
+            );
+
+            return;
+        }
+
+        // Only official competitions reach this point.
         this.recordStageResult(stage, standings);
 
         this.messageText.setText(
             'STAGE ' + (this.currentStageIndex + 1) + ' COMPLETE!'
         );
 
+        const championshipComplete =
+            this.competition &&
+            this.competition.completedStages.length === STAGES.length;
+
         // Automated mode progresses through the stages.
         if (
             this.flightMode === 'automated' &&
+            !championshipComplete &&
             this.currentStageIndex < STAGES.length - 1
         ) {
             const winnerText = winners
@@ -1313,14 +2179,10 @@ class BootScene extends Phaser.Scene {
             this.showResultsOverlay(
                 'STAGE TROPHY AWARDED!',
                 'STAGE ' + (this.currentStageIndex + 1) +
-                ' — ' + stage.name +
-                '\n\n🏆 TROPHY WINNER: ' + winnerText +
+                ' - ' + stage.name +
+                '\n\nTROPHY WINNER: ' + winnerText +
                 '\n\nSTAGE STANDINGS\n\n' +
-                standings.map((competitor, index) =>
-                    (index + 1) + '. ' +
-                    competitor.competitorName +
-                    ' — ' + competitor.stageScore + ' PTS'
-                ).join('\n') +
+                standingsText +
                 '\n\nNext stage begins automatically.',
                 [
                     {
@@ -1342,8 +2204,8 @@ class BootScene extends Phaser.Scene {
             return;
         }
 
-        // Stage 10 ends the championship in either mode.
-        if (this.currentStageIndex === STAGES.length - 1) {
+        // Complete the championship after all ten distinct stages.
+        if (championshipComplete) {
             this.showChampionshipFinal();
             return;
         }
@@ -1353,15 +2215,11 @@ class BootScene extends Phaser.Scene {
             this.showResultsOverlay(
                 'STAGE TROPHY AWARDED!',
                 'STAGE ' + (this.currentStageIndex + 1) +
-                ' — ' + stage.name +
-                '\n\n🏆 TROPHY WINNER: ' +
+                ' - ' + stage.name +
+                '\n\nTROPHY WINNER: ' +
                 winners.map(winner => winner.competitorName).join(', ') +
                 '\n\nSTAGE STANDINGS\n\n' +
-                standings.map((competitor, index) =>
-                    (index + 1) + '. ' +
-                    competitor.competitorName +
-                    ' — ' + competitor.stageScore + ' PTS'
-                ).join('\n'),
+                standingsText,
                 [
                     {
                         label: 'CHOOSE NEXT STAGE',
@@ -1376,11 +2234,7 @@ class BootScene extends Phaser.Scene {
 
             return;
         }
-
-        this.showChampionshipFinal();
     }
-
-
     showChampionshipFinal() {
         const standings = [...this.competitors].sort((a, b) => {
             if (b.stageWins !== a.stageWins) {
@@ -1395,9 +2249,9 @@ class BootScene extends Phaser.Scene {
         });
 
         const awards = [
-            '🏆 GRAND CHAMPION',
-            '🥈 RUNNER-UP',
-            '🥉 THIRD PLACE'
+            'GRAND CHAMPION',
+            'RUNNER-UP',
+            'THIRD PLACE'
         ];
 
         const lines = standings.map((competitor, index) =>
@@ -1408,26 +2262,59 @@ class BootScene extends Phaser.Scene {
             '\nBeacons collected: ' + competitor.collected
         );
 
+        // Attempt to save the completed official championship.
         this.endCompetition();
 
-        this.showResultsOverlay(
-            'CHAMPIONSHIP COMPLETE!',
+        const saveFailed = this.competitionSaveFailed === true;
+
+        const description =
             'THE FINAL CHAMPIONSHIP RESULTS\n\n' +
             lines.join('\n\n') +
             '\n\nRANKING RULES\n' +
             '1. Most stage victories\n' +
             '2. Highest cumulative points\n' +
             '3. Most beacons collected\n\n' +
-            'Your pilot record and trophy history have been saved.',
-            [
+            (
+                saveFailed
+                    ? 'WARNING: YOUR CAREER RECORDS COULD NOT BE SAVED.\n\n' +
+                      'Your championship results are still available. ' +
+                      'Check your browser storage and try saving again.'
+                    : 'Your pilot record and trophy history have been saved.'
+            );
+
+        const buttons = saveFailed
+            ? [
+                {
+                    label: 'RETRY SAVE',
+                    callback: () => this.showChampionshipFinal()
+                }
+            ]
+            : [
                 {
                     label: 'NEW CHAMPIONSHIP',
                     callback: () => this.showStageSelection()
+                },
+                {
+                    label: 'PRACTICE ANY STAGE',
+                    callback: () => {
+                        // Keep the completed championship intact.
+                        this.isPracticeMode = true;
+                        this.isPracticeReplay = false;
+
+                        this.selectedStageIndex = this.currentStageIndex;
+                        this.showManualStagePicker();
+                    }
                 }
-            ]
+            ];
+
+        this.showResultsOverlay(
+            'CHAMPIONSHIP COMPLETE!',
+            description,
+            buttons
         );
 
         this.gameStarted = false;
+        this.updateFrameRateLimit();
     }
 
     // =================================================
@@ -1438,14 +2325,17 @@ class BootScene extends Phaser.Scene {
         this.player = this.createSaucer(
             width * 0.50, height * 0.62, 0x8B35D6, 'PILOT'
         );
+        this.player.competitorId = COMPETITOR_IDS.PLAYER;
 
         this.rivalOne = this.createSaucer(
             width * 0.23, height * 0.31, 0xffb347, 'ORBIT-7'
         );
+        this.rivalOne.competitorId = COMPETITOR_IDS.ORBIT_7;
 
         this.rivalTwo = this.createSaucer(
             width * 0.77, height * 0.31, 0x56e58d, 'VERDANT-9'
         );
+        this.rivalTwo.competitorId = COMPETITOR_IDS.VERDANT_9;
 
         this.competitors = [
             this.player,
@@ -1539,33 +2429,33 @@ class BootScene extends Phaser.Scene {
         saucer.ventGlow = ventGlow;
         saucer.glow = glow;
 
-        this.tweens.add({
+        addDecorativeTween(this.tweens, {
             targets: glow,
             alpha: { from: 0.08, to: 0.22 },
             scale: { from: 0.9, to: 1.15 },
             duration: 900,
             yoyo: true,
             repeat: -1
-        });
+        }, this.reducedMotion);
 
-        this.tweens.add({
+        addDecorativeTween(this.tweens, {
             targets: [ventGlow, ventInner],
             alpha: { from: 0.4, to: 1 },
             scale: { from: 0.85, to: 1.25 },
             duration: 450,
             yoyo: true,
             repeat: -1
-        });
+        }, this.reducedMotion);
 
         lights.forEach((light, index) => {
-            this.tweens.add({
+            addDecorativeTween(this.tweens, {
                 targets: light,
                 alpha: { from: 0.35, to: 1 },
                 scale: { from: 0.8, to: 1.35 },
                 duration: 500 + index * 45,
                 yoyo: true,
                 repeat: -1
-            });
+            }, this.reducedMotion);
         });
 
         return saucer;
@@ -1576,55 +2466,113 @@ class BootScene extends Phaser.Scene {
     // =================================================
 
 
-    updatePlayer() {
-        if (this.player.isCollecting) return;
 
-        let horizontal = 0;
-        let vertical = 0;
+    updatePlayer(deltaScale = 1) {
+        const flightInput = this.flightInputState;
 
-        if (this.cursors.left.isDown || this.keys.A.isDown) horizontal = -1;
-        if (this.cursors.right.isDown || this.keys.D.isDown) horizontal = 1;
-        if (this.cursors.up.isDown || this.keys.W.isDown) vertical = -1;
-        if (this.cursors.down.isDown || this.keys.S.isDown) vertical = 1;
+        flightInput.left = this.cursors.left.isDown || this.keys.A.isDown;
+        flightInput.right = this.cursors.right.isDown || this.keys.D.isDown;
+        flightInput.up = this.cursors.up.isDown || this.keys.W.isDown;
+        flightInput.down = this.cursors.down.isDown || this.keys.S.isDown;
+        flightInput.joystickX = this.mobileFlightInput.joystickX;
+        flightInput.joystickY = this.mobileFlightInput.joystickY;
+        flightInput.keyboardBoost = this.keys.BOOST.isDown;
+        flightInput.touchBoost = this.mobileFlightInput.boostPointers.size > 0;
 
-        // Prevent diagonal movement from being faster.
-        const inputLength = Math.hypot(horizontal, vertical);
+        const {
+            horizontal,
+            vertical,
+            boostRequested
+        } = combineFlightInput(flightInput, this.flightInputResult);
 
-        if (inputLength > 0) {
-            horizontal /= inputLength;
-            vertical /= inputLength;
+        if (!boostRequested) {
+            this.boostNeedsRelease = false;
         }
 
-        this.playerVelocityX += horizontal * 0.35;
-        this.playerVelocityY += vertical * 0.25;
-        this.applyBeaconAssistance();
+        if (this.player.isCollecting) {
+            this.boostActive = false;
+            return;
+        }
 
-        this.applyBoundaryAssistance();
+        // Preserve existing boost duration and recharge.
+        const boostDrainRate = 20;
+        const boostRechargeRate = 20;
 
-        this.applyWind();
+        this.boostActive =
+            boostRequested &&
+            !this.boostNeedsRelease &&
+            this.boostEnergy > 0;
 
-        this.playerVelocityX *= 0.91;
-        this.playerVelocityY *= 0.94;
+        if (this.boostActive) {
+            this.boostEnergy = Math.max(
+                0,
+                this.boostEnergy - boostDrainRate * deltaScale / 60
+            );
+
+            if (this.boostEnergy <= 0) {
+                this.boostNeedsRelease = true;
+                this.boostActive = false;
+            }
+        } else {
+            this.boostEnergy = Math.min(
+                100,
+                this.boostEnergy + boostRechargeRate * deltaScale / 60
+            );
+        }
+
+        // ENHANCED HUMAN PILOT FLIGHT
+        const boostMultiplier = this.boostActive ? 1.75 : 1;
+        const humanAcceleration = 0.42 * boostMultiplier;
+
+        this.playerVelocityX +=
+            horizontal * humanAcceleration * deltaScale;
+
+        this.playerVelocityY +=
+            vertical * 0.30 * boostMultiplier * deltaScale;
+
+        // Preserve existing environmental assistance.
+        this.applyBeaconAssistance(deltaScale);
+        this.applyBoundaryAssistance(deltaScale);
+        this.applyWind(deltaScale);
+
+        // MOVEMENT FRICTION
+        this.playerVelocityX *= Math.pow(0.91, deltaScale);
+        this.playerVelocityY *= Math.pow(0.94, deltaScale);
+
+        // ENHANCED SPEED LIMITS
+        const maximumSpeed = this.boostActive ? 7.0 : 5.8;
+        const maximumVerticalSpeed = this.boostActive ? 5.0 : 4.0;
 
         this.playerVelocityX = Phaser.Math.Clamp(
-            this.playerVelocityX, -5, 5
+            this.playerVelocityX,
+            -maximumSpeed,
+            maximumSpeed
         );
 
         this.playerVelocityY = Phaser.Math.Clamp(
-            this.playerVelocityY, -3.5, 3.5
+            this.playerVelocityY,
+            -maximumVerticalSpeed,
+            maximumVerticalSpeed
         );
 
-        this.player.x += this.playerVelocityX;
-        this.player.y += this.playerVelocityY;
+        // UPDATE POSITION
+        this.player.x += this.playerVelocityX * deltaScale;
+        this.player.y += this.playerVelocityY * deltaScale;
 
         this.keepSaucerInBounds(this.player);
+
+        // SMOOTH SAUCER ROTATION
+        const rotationAlpha =
+            1 - Math.pow(1 - 0.12, deltaScale);
 
         this.player.rotation = Phaser.Math.Linear(
             this.player.rotation,
             this.playerVelocityX * 0.055,
-            0.12
+            rotationAlpha
         );
     }
+
+
 
 
     // =================================================
@@ -1684,7 +2632,8 @@ class BootScene extends Phaser.Scene {
 
         rival.aiTarget = null;
     }
-    updateRival(rival) {
+
+    updateRival(rival, deltaScale = 1) {
         if (rival.isCollecting) return;
 
         const style = rival.aiStyle;
@@ -1705,8 +2654,6 @@ class BootScene extends Phaser.Scene {
                 beacon.visual.y
             );
 
-            // Give different beacons slightly different strategic
-            // preferences. These preferences vary between stages.
             const beaconPreference =
                 1 +
                 Math.sin(
@@ -1716,15 +2663,11 @@ class BootScene extends Phaser.Scene {
 
             let targetScore = distance * beaconPreference;
 
-            // Prefer the current target slightly to prevent
-            // unnecessary switching between nearby beacons.
             if (beacon === rival.aiTarget) {
                 targetScore *= style.targetStickiness;
             }
 
-            // ORBIT-7: aggressive competitor.
-            // It is more willing to contest opportunities
-            // that other competitors are approaching.
+            // Aggressive personality.
             if (rival.aiPersonality === 'aggressive') {
                 this.competitors.forEach(other => {
                     if (other === rival) return;
@@ -1737,19 +2680,15 @@ class BootScene extends Phaser.Scene {
                     );
 
                     if (otherDistance < 170) {
-                        const pressure =
-                            (170 - otherDistance) / 170;
+                        const pressure = (170 - otherDistance) / 170;
 
                         targetScore *=
-                            1 -
-                            style.contestDrive * pressure;
+                            1 - style.contestDrive * pressure;
                     }
                 });
             }
 
-            // VERDANT-9: tactical competitor.
-            // It considers how close other competitors are
-            // before choosing a beacon.
+            // Tactical personality.
             if (rival.aiPersonality === 'tactical') {
                 this.competitors.forEach(other => {
                     if (other === rival) return;
@@ -1762,13 +2701,10 @@ class BootScene extends Phaser.Scene {
                     );
 
                     if (otherDistance < 180) {
-                        const pressure =
-                            (180 - otherDistance) / 180;
+                        const pressure = (180 - otherDistance) / 180;
 
                         targetScore +=
-                            pressure *
-                            65 *
-                            style.tacticalAwareness;
+                            pressure * 65 * style.tacticalAwareness;
                     }
                 });
             }
@@ -1779,12 +2715,10 @@ class BootScene extends Phaser.Scene {
             }
         });
 
-        // Immediately choose another target if none remain available.
         rival.aiTarget = target;
 
         if (!target) return;
 
-        // Calculate the direct direction towards the target.
         const directAngle = Phaser.Math.Angle.Between(
             rival.x,
             rival.y,
@@ -1794,7 +2728,6 @@ class BootScene extends Phaser.Scene {
 
         const time = this.time.now / 1000;
 
-        // Continuously vary the approach direction.
         const changingWander =
             Math.sin(
                 time * style.wanderFrequency +
@@ -1813,11 +2746,27 @@ class BootScene extends Phaser.Scene {
             changingWander +
             secondaryWander;
 
-        // Use the same acceleration limits as the human pilot.
-        rival.velocityX += Math.cos(approachAngle) * 0.35;
-        rival.velocityY += Math.sin(approachAngle) * 0.25;
+        // Progressive AI difficulty based on the current stage.
+        const stageDifficulty =
+            STAGES[this.currentStageIndex].difficulty;
 
-        // Apply the same wind opportunities as the human pilot.
+        const aiDifficultyScale =
+            1 + (stageDifficulty - 1) * 0.30;
+
+// AI acceleration increases gradually across stages.
+        rival.velocityX +=
+            Math.cos(approachAngle) *
+            0.35 *
+            aiDifficultyScale *
+            deltaScale;
+
+        rival.velocityY +=
+            Math.sin(approachAngle) *
+            0.25 *
+            aiDifficultyScale *
+            deltaScale;
+
+        // Frame-rate-adjusted wind.
         this.windZones.forEach(zone => {
             const distance = Phaser.Math.Distance.Between(
                 rival.x,
@@ -1830,50 +2779,60 @@ class BootScene extends Phaser.Scene {
                 const strength = 1 - distance / zone.radius;
 
                 rival.velocityX +=
-                    zone.forceX * strength * 0.045;
+                    zone.forceX * strength * 0.045 * deltaScale;
 
                 rival.velocityY +=
-                    zone.forceY * strength * 0.045;
+                    zone.forceY * strength * 0.045 * deltaScale;
             }
         });
 
-        // Equal friction.
-        rival.velocityX *= 0.91;
-        rival.velocityY *= 0.94;
+        // Frame-rate-independent friction.
+        rival.velocityX *= Math.pow(0.91, deltaScale);
+        rival.velocityY *= Math.pow(0.94, deltaScale);
 
-        // Equal maximum speed.
+        // Later stages allow rivals slightly higher maximum speeds.
+        const maximumHorizontalSpeed =
+            5 + (stageDifficulty - 1) * 1.0;
+
+        const maximumVerticalSpeed =
+            3.5 + (stageDifficulty - 1) * 0.65;
+
         rival.velocityX = Phaser.Math.Clamp(
             rival.velocityX,
-            -5,
-            5
+            -maximumHorizontalSpeed,
+            maximumHorizontalSpeed
         );
 
         rival.velocityY = Phaser.Math.Clamp(
             rival.velocityY,
-            -3.5,
-            3.5
+            -maximumVerticalSpeed,
+            maximumVerticalSpeed
         );
 
-        rival.x += rival.velocityX;
-        rival.y += rival.velocityY;
+        rival.x += rival.velocityX * deltaScale;
+        rival.y += rival.velocityY * deltaScale;
 
         this.keepSaucerInBounds(rival);
+
+        const rotationAlpha = 1 - Math.pow(1 - 0.12, deltaScale);
 
         rival.rotation = Phaser.Math.Linear(
             rival.rotation,
             rival.velocityX * 0.055,
-            0.12
+            rotationAlpha
         );
     }
+
 
 
     keepSaucerInBounds(saucer) {
         saucer.x = Phaser.Math.Clamp(saucer.x, 65, this.scale.width - 65);
         saucer.y = Phaser.Math.Clamp(saucer.y, 120, this.scale.height - 75);
     }
-    applyBoundaryAssistance() {
+
+    applyBoundaryAssistance(deltaScale = 1) {
         const margin = 90;
-        const strength = 0.055;
+        const strength = 0.055 * deltaScale;
 
         const left = 65;
         const right = this.scale.width - 65;
@@ -1896,21 +2855,31 @@ class BootScene extends Phaser.Scene {
             this.playerVelocityY -= strength;
         }
     }
-    applyWind() {
+
+
+    applyWind(deltaScale = 1) {
         this.windZones.forEach(zone => {
             const distance = Phaser.Math.Distance.Between(
-                this.player.x, this.player.y, zone.x, zone.y
+                this.player.x,
+                this.player.y,
+                zone.x,
+                zone.y
             );
 
             if (distance < zone.radius) {
                 const strength = 1 - distance / zone.radius;
 
-                this.playerVelocityX += zone.forceX * strength * 0.045;
-                this.playerVelocityY += zone.forceY * strength * 0.045;
+                this.playerVelocityX +=
+                    zone.forceX * strength * 0.045 * deltaScale;
+
+                this.playerVelocityY +=
+                    zone.forceY * strength * 0.045 * deltaScale;
             }
         });
     }
-    applyBeaconAssistance() {
+
+
+    applyBeaconAssistance(deltaScale = 1) {
         if (this.player.isCollecting) return;
 
         let nearestBeacon = null;
@@ -1932,7 +2901,9 @@ class BootScene extends Phaser.Scene {
             }
         });
 
-        if (!nearestBeacon || nearestDistance > 150) return;
+        const guidanceRange = 160;
+
+        if (!nearestBeacon || nearestDistance > guidanceRange) return;
 
         const angle = Phaser.Math.Angle.Between(
             this.player.x,
@@ -1941,11 +2912,16 @@ class BootScene extends Phaser.Scene {
             nearestBeacon.visual.y
         );
 
-        const strength = (1 - nearestDistance / 150) * 0.035;
+        const strength =
+            (1 - nearestDistance / guidanceRange) * 0.0385;
 
-        this.playerVelocityX += Math.cos(angle) * strength;
-        this.playerVelocityY += Math.sin(angle) * strength;
+        this.playerVelocityX +=
+            Math.cos(angle) * strength * deltaScale;
+
+        this.playerVelocityY +=
+            Math.sin(angle) * strength * deltaScale;
     }
+
 
     // =================================================
     // BEACONS
@@ -2016,26 +2992,27 @@ class BootScene extends Phaser.Scene {
 
             visual.setDepth(12);
 
-            this.tweens.add({
+            addDecorativeTween(this.tweens, {
                 targets: visual,
                 y: y - 9,
                 duration: 1100 + index * 50,
                 yoyo: true,
                 repeat: -1,
                 ease: 'Sine.easeInOut'
-            });
+            }, this.reducedMotion);
 
-            this.tweens.add({
+            addDecorativeTween(this.tweens, {
                 targets: outerGlow,
                 alpha: { from: 0.2, to: 0.75 },
                 scale: { from: 0.85, to: 1.35 },
                 duration: 900 + index * 35,
                 yoyo: true,
                 repeat: -1
-            });
+            }, this.reducedMotion);
 
             this.beacons.push({
                 visual,
+                outerGlow,
                 collected: false,
                 collecting: false,
                 points: stage.points
@@ -2185,13 +3162,14 @@ class BootScene extends Phaser.Scene {
 
 
 
+
     collectBeacon(beacon, competitor) {
         if (beacon.collected || beacon.collecting || this.stageEnding) return;
 
         beacon.collecting = true;
         competitor.isCollecting = true;
 
-        this.tweens.killTweensOf(beacon.visual);
+        stopBeaconTweens(this.tweens, beacon);
 
         this.playCollectionSound(competitor);
 
@@ -2209,15 +3187,29 @@ class BootScene extends Phaser.Scene {
             ease: 'Cubic.easeIn',
 
             onComplete: () => {
-                if (!beacon.visual || !beacon.visual.active) return;
+                if (!beacon.visual || !beacon.visual.active) {
+                    beacon.collecting = false;
+                    competitor.isCollecting = false;
+                    return;
+                }
 
                 beacon.collected = true;
                 beacon.collecting = false;
 
                 beacon.visual.destroy();
 
-                competitor.score += beacon.points;
-                competitor.collected += 1;
+                const practiceSession =
+                    this.isPracticeMode || this.isPracticeReplay;
+
+                // Only official competition collections update
+                // cumulative career statistics.
+                if (!practiceSession) {
+                    competitor.score += beacon.points;
+                    competitor.collected += 1;
+                }
+
+                // Stage statistics are temporary and used to
+                // display the results of this individual stage.
                 competitor.stageScore += beacon.points;
                 competitor.stageCollected += 1;
                 competitor.isCollecting = false;
@@ -2226,14 +3218,13 @@ class BootScene extends Phaser.Scene {
 
                 const collectionMessage =
                     competitor.competitorName +
-                    ' ABSORBED A BEACON! +' + beacon.points;
+                    ' ABSORBED A BEACON! +' + beacon.points +
+                    (practiceSession ? ' — PRACTICE' : '');
 
                 this.messageText.setText(collectionMessage);
 
                 this.checkStageCompletion();
 
-                // Clear this notification after 2 seconds,
-                // but never erase a newer message or winner announcement.
                 this.time.delayedCall(2000, () => {
                     if (
                         this.messageText &&
@@ -2247,15 +3238,20 @@ class BootScene extends Phaser.Scene {
     }
 
 
+
     // =================================================
     // LEADERBOARD AND HUD
     // =================================================
     createHUD() {
+        const hudScale = this.mobileDevice ? 1.15 : 1;
+        const leaderboardWidth = this.mobileDevice ? 270 : 250;
+        const leaderboardX = this.scale.width - leaderboardWidth - 15;
+
         // Compact stage information — top left.
         this.stageText = this.add.text(
             25, 14, '', {
                 fontFamily: 'Arial',
-                fontSize: '10px',
+                fontSize: (10 * hudScale) + 'px',
                 fontStyle: 'bold',
                 color: '#75eaff',
                 stroke: '#07182b',
@@ -2266,9 +3262,9 @@ class BootScene extends Phaser.Scene {
 
         // Smaller leaderboard — extreme top right.
         this.scoreText = this.add.text(
-            700, 12, '', {
+            leaderboardX + 5, 12, '', {
                 fontFamily: 'Arial',
-                fontSize: '9px',
+                fontSize: (9 * hudScale) + 'px',
                 fontStyle: 'bold',
                 color: '#ffffff',
                 stroke: '#07182b',
@@ -2278,7 +3274,7 @@ class BootScene extends Phaser.Scene {
         ).setDepth(30);
         // Subtle background behind the leaderboard.
         this.leaderboardPanel = this.add.rectangle(
-            695, 7, 250, 95, 0x06182b, 0.65
+            leaderboardX, 7, leaderboardWidth, 95, 0x06182b, 0.65
         ).setOrigin(0, 0).setDepth(29);
 
         // Smaller collection notifications.
@@ -2288,7 +3284,7 @@ class BootScene extends Phaser.Scene {
             '',
             {
                 fontFamily: 'Arial',
-                fontSize: '12px',
+                fontSize: (12 * hudScale) + 'px',
                 fontStyle: 'bold',
                 color: '#aaffff',
                 stroke: '#07182b',
@@ -2297,7 +3293,116 @@ class BootScene extends Phaser.Scene {
             }
         ).setOrigin(0.5).setDepth(35);
 
+        // Human pilot's nearest-beacon target indicator.
+        this.targetIndicator = this.add.circle(0, 0, 32);
+        this.targetIndicator.setStrokeStyle(2, 0x40dfff, 0.95);
+        this.targetIndicator.setFillStyle(0x40dfff, 0);
+        this.targetIndicator.setDepth(13);
+        this.targetIndicator.setVisible(false);
+
+        // Human pilot boost energy display.
+        this.boostPanel = this.add.rectangle(
+            25, 83, 185, 38, 0x06182b, 0.85
+        ).setOrigin(0, 0).setDepth(29);
+
+        this.boostLabel = this.add.text(
+            32, 88, 'BOOST  100%  |  READY',
+            {
+                fontFamily: 'Arial',
+                fontSize: (9 * hudScale) + 'px',
+                fontStyle: 'bold',
+                color: '#42e58a',
+                stroke: '#07182b',
+                strokeThickness: 2
+            }
+        ).setDepth(30);
+
+        this.boostBarBackground = this.add.rectangle(
+            32, 109, 170, 7, 0x19364b, 1
+        ).setOrigin(0, 0).setDepth(30);
+
+        // Human pilot navigation information.
+        this.navigationPanel = this.add.rectangle(
+            220, 83, 250, 38, 0x06182b, 0.85
+        ).setOrigin(0, 0).setDepth(29);
+
+        this.navigationLabel = this.add.text(
+            228, 87, 'TARGET  |  DISTANCE: --',
+            {
+                fontFamily: 'Arial',
+                fontSize: (9 * hudScale) + 'px',
+                fontStyle: 'bold',
+                color: '#40dfff',
+                stroke: '#07182b',
+                strokeThickness: 2
+            }
+        ).setDepth(30);
+
+        this.navigationDetail = this.add.text(
+            228, 102, 'DIRECTION: --  |  RANGE: --',
+            {
+                fontFamily: 'Arial',
+                fontSize: (9 * hudScale) + 'px',
+                fontStyle: 'bold',
+                color: '#aaffff',
+                stroke: '#07182b',
+                strokeThickness: 2
+            }
+        ).setDepth(30);
+
+        this.navigationPanel.setVisible(false);
+        this.navigationLabel.setVisible(false);
+        this.navigationDetail.setVisible(false);
+        this.boostBar = this.add.rectangle(
+            32, 109, 170, 7, 0x42e58a, 1
+        ).setOrigin(0, 0).setDepth(31);
+
         this.updateLeaderboard();
+    }
+
+
+    updateBoostHUD() {
+        if (!this.boostLabel || !this.boostBar) return;
+
+        const energy = Phaser.Math.Clamp(
+            Number.isFinite(this.boostEnergy) ? this.boostEnergy : 100,
+            0,
+            100
+        );
+
+        const percentage = Math.round(energy);
+
+        let status = 'RECHARGING';
+        let color = 0xffb347;
+        let textColor = '#ffb347';
+
+        if (this.boostActive) {
+            status = 'BOOST ACTIVE';
+            color = 0x40dfff;
+            textColor = '#40dfff';
+        } else if (energy >= 99.5) {
+            status = 'READY';
+            color = 0x42e58a;
+            textColor = '#42e58a';
+        } else if (energy <= 0.5) {
+            status = 'RELEASE SHIFT';
+            color = 0xff654f;
+            textColor = '#ff654f';
+        }
+
+        const labelText = 'BOOST  ' + percentage + '%  |  ' + status;
+        setTextIfChanged(this.boostLabel, labelText);
+
+        if (this.boostLabelColor !== textColor) {
+            this.boostLabel.setColor(textColor);
+            this.boostLabelColor = textColor;
+        }
+
+        if (this.boostBarColor !== color) {
+            this.boostBar.setFillStyle(color, 1);
+            this.boostBarColor = color;
+        }
+        this.boostBar.setScale(energy / 100, 1);
     }
 
 
@@ -2306,16 +3411,33 @@ class BootScene extends Phaser.Scene {
 
         const stage = STAGES[this.currentStageIndex];
 
+        const practiceSession =
+            this.isPracticeMode || this.isPracticeReplay;
+
         if (this.stageText) {
+            const activityLabel = this.isPracticeMode
+                ? '\nPRACTICE MODE'
+                : this.isPracticeReplay
+                    ? '\nPRACTICE REPLAY'
+                    : '';
+
             this.stageText.setText(
                 'UPDRAFT: THE SIGNAL RUN' +
                 '\nSTAGE ' + (this.currentStageIndex + 1) +
-                ' — ' + stage.name.toUpperCase() +
-                '\n' + stage.points + ' PTS PER BEACON'
+                ' - ' + stage.name.toUpperCase() +
+                '\n' + stage.points + ' PTS PER BEACON' +
+                activityLabel
             );
         }
 
         const lines = this.competitors.map(competitor => {
+            if (practiceSession) {
+                return competitor.competitorName +
+                    '  ' + competitor.stageScore +
+                    ' PTS  |  ' + competitor.stageCollected +
+                    ' B  |  PRACTICE';
+            }
+
             return competitor.competitorName +
                 '  ' + competitor.score +
                 ' PTS  |  ' + competitor.collected +
@@ -2323,23 +3445,171 @@ class BootScene extends Phaser.Scene {
         });
 
         this.scoreText.setText(
-            'LEADERBOARD\n' + lines.join('\n')
+            (practiceSession ? 'PRACTICE LEADERBOARD\n' : 'LEADERBOARD\n') +
+            lines.join('\n')
         );
     }
+
+    updateTargetIndicator(time) {
+        if (!this.targetIndicator) return;
+        this.navigationTarget = null;
+        this.navigationDistance = Infinity;
+
+        if (
+            !this.gameStarted ||
+            this.stageEnding ||
+            !this.player ||
+            this.player.isCollecting
+        ) {
+            this.targetIndicator.setVisible(false);
+            return;
+        }
+
+        let nearestBeacon = null;
+        let nearestDistance = Infinity;
+
+        this.beacons.forEach(beacon => {
+            if (
+                beacon.collected ||
+                beacon.collecting ||
+                !beacon.visual ||
+                !beacon.visual.active
+            ) return;
+
+            const distance = Phaser.Math.Distance.Between(
+                this.player.x,
+                this.player.y + 16,
+                beacon.visual.x,
+                beacon.visual.y
+            );
+
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                nearestBeacon = beacon;
+            }
+        });
+
+        if (!nearestBeacon) {
+            this.targetIndicator.setVisible(false);
+            return;
+        }
+
+        this.navigationTarget = nearestBeacon;
+        this.navigationDistance = nearestDistance;
+
+        const pulse = Math.sin(time * 0.006);
+
+        this.targetIndicator.setPosition(
+            nearestBeacon.visual.x,
+            nearestBeacon.visual.y
+        );
+
+        this.targetIndicator.setScale(1.12 + pulse * 0.06);
+        this.targetIndicator.setAlpha(0.72 + pulse * 0.18);
+        this.targetIndicator.setVisible(true);
+    }
+
 
     // =================================================
     // MAIN UPDATE
     // =================================================
 
-    update() {
+
+    updateNavigationHUD() {
+        if (
+            !this.navigationPanel ||
+            !this.navigationLabel ||
+            !this.navigationDetail
+        ) return;
+
+        const target = this.navigationTarget;
+
+        if (
+            !this.gameStarted ||
+            this.stageEnding ||
+            !this.player ||
+            this.player.isCollecting ||
+            !target ||
+            !target.visual ||
+            !target.visual.active
+        ) {
+            this.navigationPanel.setVisible(false);
+            this.navigationLabel.setVisible(false);
+            this.navigationDetail.setVisible(false);
+            return;
+        }
+
+        const dx = target.visual.x - this.player.x;
+        const dy = target.visual.y - (this.player.y + 16);
+
+        const horizontal = Math.abs(dx) < 20
+            ? ''
+            : (dx < 0 ? 'LEFT' : 'RIGHT');
+
+        const vertical = Math.abs(dy) < 20
+            ? ''
+            : (dy < 0 ? 'ABOVE' : 'BELOW');
+
+        let direction = 'AHEAD';
+
+        if (horizontal && vertical) {
+            direction = vertical + '-' + horizontal;
+        } else if (horizontal) {
+            direction = horizontal;
+        } else if (vertical) {
+            direction = vertical;
+        }
+
+        const distance = Math.round(this.navigationDistance);
+
+        let proximity = 'DISTANT';
+        let proximityColor = '#aaffff';
+
+        if (distance <= 100) {
+            proximity = 'NEAR';
+            proximityColor = '#42e58a';
+        } else if (distance <= 250) {
+            proximity = 'APPROACHING';
+            proximityColor = '#40dfff';
+        }
+
+        setTextIfChanged(
+            this.navigationLabel,
+            'TARGET  |  DISTANCE: ' + distance + ' UNITS'
+        );
+
+        setTextIfChanged(
+            this.navigationDetail,
+            'DIRECTION: ' + direction + '  |  RANGE: ' + proximity
+        );
+
+        if (this.navigationDetailColor !== proximityColor) {
+            this.navigationDetail.setColor(proximityColor);
+            this.navigationDetailColor = proximityColor;
+        }
+
+        this.navigationPanel.setVisible(true);
+        this.navigationLabel.setVisible(true);
+        this.navigationDetail.setVisible(true);
+    }
+    update(time, delta) {
         if (!this.gameStarted || this.stageEnding) return;
 
         if (!this.player || !this.windZones) return;
 
-        this.updatePlayer();
+        // Normalize movement against a 60 FPS reference.
+        // Cap unusually large frame delays to prevent sudden jumps.
+        const deltaScale = Phaser.Math.Clamp(
+            delta / (1000 / 60),
+            0,
+            3
+        );
 
-        this.updateRival(this.rivalOne);
-        this.updateRival(this.rivalTwo);
+        this.updatePlayer(deltaScale);
+        this.updateBoostHUD();
+
+        this.updateRival(this.rivalOne, deltaScale);
+        this.updateRival(this.rivalTwo, deltaScale);
 
         this.competitors.forEach(competitor => {
             competitor.nameLabel.setPosition(
@@ -2349,7 +3619,10 @@ class BootScene extends Phaser.Scene {
         });
 
         this.updateCollection();
+        this.updateTargetIndicator(time);
+        this.updateNavigationHUD();
     }
+
 
     // =================================================
     // WIND CURRENTS
@@ -2374,6 +3647,8 @@ class BootScene extends Phaser.Scene {
                 label: 'UPDRAFT'
             }
         ];
+
+        this.windLabelTexts = [];
 
         this.windZones.forEach((zone, index) => {
             const ring = this.add.ellipse(
@@ -2423,7 +3698,7 @@ class BootScene extends Phaser.Scene {
                 });
             }
 
-            this.add.text(
+            const windLabel = this.add.text(
                 zone.x,
                 zone.y + zone.radius * 0.68,
                 zone.label,
@@ -2436,6 +3711,8 @@ class BootScene extends Phaser.Scene {
                     strokeThickness: 3
                 }
             ).setOrigin(0.5).setDepth(9);
+
+            this.windLabelTexts.push(windLabel);
         });
     }
 
@@ -2458,14 +3735,14 @@ class BootScene extends Phaser.Scene {
             glow.setDepth(0);
             star.setDepth(1);
 
-            this.tweens.add({
+            addDecorativeTween(this.tweens, {
                 targets: [star, glow],
                 alpha: { from: 1, to: 0.2 },
                 duration: Phaser.Math.Between(650, 1500),
                 yoyo: true,
                 repeat: -1,
                 delay: Phaser.Math.Between(0, 1200)
-            });
+            }, this.reducedMotion);
         }
     }
 
@@ -2563,14 +3840,14 @@ class BootScene extends Phaser.Scene {
 
             cloud.setDepth(index < 2 ? 3 : 4);
 
-            this.tweens.add({
+            addDecorativeTween(this.tweens, {
                 targets: cloud,
                 x: x + 65,
                 duration: 4500 + index * 700,
                 yoyo: true,
                 repeat: -1,
                 ease: 'Sine.easeInOut'
-            });
+            }, this.reducedMotion);
         });
     }
 
@@ -2641,14 +3918,14 @@ class BootScene extends Phaser.Scene {
 
         island.setDepth(5);
 
-        this.tweens.add({
+        addDecorativeTween(this.tweens, {
             targets: island,
             y: y - 8,
             duration: 2600 + Math.random() * 1000,
             yoyo: true,
             repeat: -1,
             ease: 'Sine.easeInOut'
-        });
+        }, this.reducedMotion);
     }
 
     // =================================================
@@ -2656,12 +3933,16 @@ class BootScene extends Phaser.Scene {
     // =================================================
 
     createParticles(width, height) {
+        if (this.reducedMotion) return;
+
         for (let i = 0; i < 18; i++) {
             this.createParticle(width, height);
         }
     }
 
     createParticle(width, height) {
+        if (this.reducedMotion) return;
+
         const x = Phaser.Math.Between(0, width);
         const y = Phaser.Math.Between(100, height);
 
@@ -2734,4 +4015,13 @@ const config = {
     scene: [BootScene]
 };
 
-new Phaser.Game(config);
+export function startGame(onReady) {
+    startupReadyCallback = onReady;
+
+    try {
+        return new Phaser.Game(config);
+    } catch (error) {
+        startupReadyCallback = null;
+        throw error;
+    }
+}

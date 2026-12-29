@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
   <meta
           name="description"
@@ -15,10 +15,148 @@
   <title>UPDRAFT: THE SIGNAL RUN</title>
 
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    html,
+    body,
+    #app {
+      width: 100%;
+      min-height: 100%;
+      margin: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background: #061321;
+      color: #eaf7fc;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    #app {
+      min-height: 100vh;
+      position: relative;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(ellipse at 50% 35%, #173e59 0%, #0b253b 48%, #061321 100%);
+    }
+
+    .startup-card {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      z-index: 200;
+      width: min(440px, calc(100% - 32px));
+      padding: 24px;
+      transform: translate(-50%, -50%);
+      border: 1px solid rgba(112, 206, 255, 0.38);
+      border-radius: 16px;
+      background: rgba(7, 24, 43, 0.96);
+      box-shadow: 0 0 35px rgba(35, 157, 219, 0.16);
+      text-align: center;
+    }
+
+    .startup-card h1 {
+      margin-bottom: 12px;
+      color: #53eaff;
+      font-size: 1.2rem;
+    }
+
+    .startup-card p {
+      line-height: 1.5;
+    }
+
+    .startup-card button {
+      margin-top: 20px;
+      padding: 11px 20px;
+      border: 1px solid #53eaff;
+      border-radius: 8px;
+      background: #087fa4;
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .startup-card button:focus-visible {
+      outline: 3px solid #fff;
+      outline-offset: 3px;
+    }
+  </style>
 </head>
 
 <body>
-<div id="app"></div>
-<script type="module" src="/src/main.js"></script>
+<div id="app">
+  <div id="startup-status" class="startup-card" role="status" aria-live="polite">
+    <p>Preparing your flight…</p>
+  </div>
+</div>
+<script>
+  const appRoot = document.getElementById('app');
+  let startupFinished = false;
+
+  const removeStartupListeners = () => {
+    window.removeEventListener('error', handleStartupError, true);
+    window.removeEventListener('unhandledrejection', handleStartupRejection);
+  };
+
+  const finishStartup = () => {
+    if (startupFinished) return;
+    startupFinished = true;
+    removeStartupListeners();
+    document.getElementById('startup-status')?.remove();
+  };
+
+  const showStartupFailure = error => {
+    if (startupFinished) return;
+    startupFinished = true;
+    removeStartupListeners();
+    console.error('UPDRAFT could not be started:', error);
+
+    const panel = document.createElement('section');
+    panel.className = 'startup-card startup-fallback';
+    panel.setAttribute('role', 'alert');
+
+    const heading = document.createElement('h1');
+    heading.textContent = 'UPDRAFT could not be started';
+
+    const message = document.createElement('p');
+    message.textContent = 'The game could not be started. Check your connection, then reload the page.';
+
+    const reloadButton = document.createElement('button');
+    reloadButton.type = 'button';
+    reloadButton.textContent = 'Reload game';
+    reloadButton.addEventListener('click', () => window.location.reload());
+
+    panel.append(heading, message, reloadButton);
+    appRoot.replaceChildren(panel);
+  };
+
+  const handleStartupError = event => {
+    if (event.target !== window && !(event.target instanceof HTMLScriptElement)) {
+      return;
+    }
+    showStartupFailure(event.error || new Error(event.message || 'Startup error'));
+  };
+
+  const handleStartupRejection = event => {
+    showStartupFailure(event.reason || new Error('Startup was interrupted'));
+  };
+
+  window.addEventListener('error', handleStartupError, true);
+  window.addEventListener('unhandledrejection', handleStartupRejection);
+  window.updraftStartupFeedback = {
+    finish: finishStartup,
+    fail: showStartupFailure
+  };
+
+</script>
+<script type="module">
+  import('./src/startup.js')
+    .then(({ initializeApplication }) => initializeApplication({
+      loadApplication: () => import('./src/main.js'),
+      onReady: window.updraftStartupFeedback.finish,
+      onFailure: window.updraftStartupFeedback.fail
+    }))
+    .catch(window.updraftStartupFeedback.fail);
+</script>
 </body>
 </html>

@@ -1,0 +1,51 @@
+UPDRAFT: THE SIGNAL RUN — Final release hardening verification
+
+Verification date and time: 2026-12-29 02:02:01 +01:00
+Node.js: v26.13.1
+npm: 11.20.0
+
+Tested source state
+Base commit (HEAD): 1cf2cff193633ac7712e07cc2bf77a3de0767f56
+The tested source was an uncommitted working tree; no commit or publication was made.
+Working-tree status: no staged or deleted paths.
+Modified tracked: .gitignore, README.md, index.html, src/main.js, src/style.css.
+Untracked: AI_SHOWCASE.md, METHODOLOGY.md, evidence/release-verification/production-build.txt, evidence/release-verification/test-results.txt, evidence/release-verification/verification-notes.txt, scripts/build-custom-phaser.mjs, src/beacon-visuals.js, src/championship-records.js, src/competitor-identity.js, src/flight-input.js, src/game-performance.js, src/mobile-flight-input.js, src/pilot-profiles.js, src/profile-reset.js, src/results-actions.js, tests/beacon-visuals.test.js, tests/championship-records.test.js, tests/flight-input.test.js, tests/game-performance.test.js, tests/mobile-flight-input.test.js, tests/pilot-profiles.test.js, tests/profile-reset.test.js, tests/results-actions.test.js, vite.config.js, vite.custom-engine.config.js, vite.custom-production.config.js.
+Generated outputs: build/custom-phaser/ and dist/ were produced by the build; the custom engine output is Git-ignored.
+SHA-256 src/main.js: D2FACD8741ADE70A06B89CD9F870E8A8376CF32709D9F8A6A7F423D8C163F9DB
+SHA-256 src/championship-records.js: 85D697845A099A6429EDBDB968F28256828BB57C72EAE03DCFC1EB2ACECAD94F
+SHA-256 src/competitor-identity.js: 8D040652947F7111A8246F73D4F9D4909E0A8DBD8CE0F8C939FDA764D54D87B8
+SHA-256 src/profile-reset.js: B6D709661DFB11956D39B1C0379AE426C35D02CF7C807C6A7F2FF73EF474CEE7
+SHA-256 src/pilot-profiles.js: 0AAB66A6B1A5C32885D23D808FEF75AFE0354AC5C97B09A01EC7904F5087BA28
+SHA-256 tests/championship-records.test.js: 7BE9255BFB10B3E3A923125D941C60A43207CFBBB854EEE2C4BC4944C9FC1965
+SHA-256 tests/profile-reset.test.js: DC3280928B14B89945C5D617A1C8F434D1784504FCB7E0521F1188CC51B08825
+
+Task A — Automated tests
+Exact command: node --test
+Exit code: 0
+Result: PASS — 25 passed; 0 failed, cancelled, skipped, or todo.
+Warnings: None reported.
+Full output: test-results.txt
+
+Task B — JavaScript syntax checks
+Exact commands and exit codes:
+node --check src/main.js — 0
+node --check src/championship-records.js — 0
+node --check src/competitor-identity.js — 0
+node --check src/profile-reset.js — 0
+node --check src/pilot-profiles.js — 0
+node --check tests/championship-records.test.js — 0
+node --check tests/profile-reset.test.js — 0
+
+Task C — Custom Phaser production build
+Exact command: node scripts/build-custom-phaser.mjs
+Exit code: 0
+Result: PASS — custom Phaser engine and production application builds completed.
+Sizes: custom engine 1,601.25 kB (gzip 356.57 kB); Phaser chunk 1,240.16 kB (gzip 326.37 kB); app JS 61.20 kB (gzip 17.58 kB); CSS 9.05 kB (gzip 2.49 kB); HTML 0.81 kB (gzip 0.48 kB).
+Warning: Vite reported that some chunks exceed 500 kB after minification; preserved in production-build.txt.
+Full output: production-build.txt
+
+Task D — Whitespace check
+Exact command: git diff --check
+Exit code: 0. Git emitted LF-to-CRLF notices for pre-existing modified files; no whitespace errors.
+
+The before/after bundle comparison is not reproduced by this run. Browser checks were not rerun, and no physical-device result is claimed.

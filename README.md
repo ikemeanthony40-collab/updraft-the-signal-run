@@ -90,9 +90,17 @@ Open the local URL printed by Vite.
 
 ### Production build
 
-There are two build paths. `npm run build` runs the standard Vite production build and bundles the regular Phaser distribution. The fresh 2026-12-29 final-audit run produced a 1,548.26 kB Phaser chunk (412.65 kB gzip), 66.05 kB main application JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.58 kB gzip). The full output is in `evidence/release-verification/2026-12-29-final-audit/production-build.txt`.
+There are two build paths.
 
-For the documented custom production build, run the repository's two-step Phaser build script:
+Standard Vite production build:
+
+```bash
+npm run build
+```
+
+This bundles the regular Phaser distribution. The fresh 2026-12-29 final-audit run produced a 1,548.26 kB Phaser chunk (412.65 kB gzip), 66.05 kB main application JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.58 kB gzip). The full output is in `evidence/release-verification/2026-12-29-final-audit/production-build.txt`.
+
+Custom Phaser production build:
 
 ```bash
 node scripts/build-custom-phaser.mjs
@@ -100,7 +108,7 @@ node scripts/build-custom-phaser.mjs
 
 It first builds `build/custom-phaser/phaser-custom.js`, then builds the application into `dist` using that custom Phaser bundle. The custom engine configuration checks that the bundle excludes Phaser physics systems, World3D, and the Phaser Sound runtime while retaining both Canvas and WebGL renderers. There is no npm alias for this script. `npm run build` is the standard Vite build and does not create the custom Phaser bundle.
 
-The fresh 2026-12-29 final-audit run produced a 1,601.25 kB custom engine (356.57 kB gzip), a 1,240.16 kB Phaser application chunk (326.37 kB gzip), 66.05 kB main application JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.59 kB gzip). Both standard and custom build outputs, including Vite's warning for chunks larger than 500 kB, are recorded in `evidence/release-verification/2026-12-29-final-audit/production-build.txt`. The earlier 42-test dated build evidence remains unchanged.
+The first build step produces the intermediate `build/custom-phaser/phaser-custom.js`, measured at 1,601.25 kB (356.57 kB gzip). The second step aliases Phaser to that file and emits `dist/assets/phaser-xIet8UKY.js` as the application's Phaser chunk, measured at 1,240.16 kB (326.37 kB gzip). These measurements describe different outputs at successive build stages: the final application's chunk is produced by processing the intermediate engine in the application build, so the two figures are not interchangeable and do not represent two separate runtime downloads. The custom build also produced 66.05 kB main application JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.59 kB gzip). Both standard and custom build outputs, including Vite's warning for chunks larger than 500 kB, are recorded in `evidence/release-verification/2026-12-29-final-audit/production-build.txt`. The earlier 42-test dated build evidence remains unchanged.
 
 To serve the generated `dist` build locally:
 

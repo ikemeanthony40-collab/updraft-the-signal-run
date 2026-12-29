@@ -42,9 +42,9 @@ Earlier project notes report a limited visual inspection of the three home-scree
 - If presenting browser checks, record browser/version, operating system, viewport, date, and genuine output. Physical-device testing has not been evidenced.
 - Confirm the named MIT copyright holder has authority over all included contributions/assets before release.
 
-### Submission links after publication
+### Submission links
 
 - Repository: <https://github.com/ikemeanthony40-collab/updraft-the-signal-run>
-- Direct case-study link once the current `AI_SHOWCASE.md` is committed to the default `main` branch: <https://github.com/ikemeanthony40-collab/updraft-the-signal-run/blob/main/AI_SHOWCASE.md>
+- Direct case-study link: <https://github.com/ikemeanthony40-collab/updraft-the-signal-run/blob/main/AI_SHOWCASE.md>
 
-The published documentation and presentation commits cited here are `679885b` (Clarify README build commands and bundle sizes), `b136f8e` (Document JetBrains tools and event experience), and `421a6d4` (Clarify UPDRAFT development methodology). Their changes concern project documentation and presentation; commit history does not independently establish which code changes Junie produced. The AI-assisted development account remains first-party: no shareable Junie transcript/session artifact or reliable Junie version record is available. The repository URL above resolves to the project repository. The direct case-study URL will show this revised document only after `AI_SHOWCASE.md` itself is committed and pushed to `main`; GitHub currently returns 404 for that path. This publication note concerns this file and makes no claim that the rest of the working tree has no uncommitted changes.
+The published documentation and presentation commits cited here are `679885b` (Clarify README build commands and bundle sizes), `b136f8e` (Document JetBrains tools and event experience), and `421a6d4` (Clarify UPDRAFT development methodology). The case study itself was subsequently published in commit `31d2b6f` (Add AI-powered workflow case study) on the default `main` branch. These commits document project presentation and methodology; commit history does not independently establish which code changes Junie produced. The AI-assisted development account remains first-party: no shareable Junie transcript/session artifact or reliable Junie version record is available. The repository and direct case-study links above now point to the published project and case study.

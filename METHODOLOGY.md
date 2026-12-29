@@ -2,7 +2,7 @@
 
 ## Design intent
 
-The project explores a readable, competitive arcade-flight loop in the browser: one human pilot shares a sky with two autonomous rivals, and every steering, wind, and boost decision helps decide who collects the signal beacons. The focus is immediate controls, visible competition, and replayable progression rather than account-based or online multiplayer systems.
+The project explores a readable, competitive arcade-flight loop in the browser: one human pilot shares a sky with two autonomous rivals, and every steering, wind, and boost decision helps decide who collects the signal beacons. The focus is immediate controls, visible competition, and replayable progression rather than account-based or online multiplayer systems. Local competition lets visitors start without creating an account, entering matchmaking, or waiting for other participants; it does not imply that the application has no network dependencies.
 
 ## Gameplay loop and scoring
 
@@ -12,7 +12,7 @@ The ten stages increase their beacon counts from 10 to 55, points per beacon fro
 
 ## Rival AI
 
-ORBIT-7 and VERDANT-9 use a shared rival movement system with distinct profiles. Each rival scores available beacon targets using distance, a stage-specific randomized preference, target stickiness, and a moving approach with a small wander component. ORBIT-7's aggressive profile makes nearby contested beacons more attractive; VERDANT-9's tactical profile penalizes beacons near other competitors. Both profiles are refreshed per stage, gain acceleration and maximum speed as stage difficulty rises, and receive wind-zone forces.
+ORBIT-7 and VERDANT-9 use a shared rival movement system with distinct profiles. Each rival scores available beacon targets using distance, a stage-specific randomized preference, target stickiness, and a moving approach with a small wander component. ORBIT-7's aggressive profile makes nearby contested beacons more attractive; VERDANT-9's tactical profile penalizes beacons near other competitors. Both profiles are refreshed per stage, gain acceleration and maximum speed as stage difficulty rises, and receive wind-zone forces. ORBIT-7 creates pressure by contesting nearby targets, while VERDANT-9 favors a more tactical choice; their differing target priorities make beacon selection strategically interesting without sending either rival along a fixed scripted route.
 
 ## Responsive controls and mobile design
 
@@ -27,6 +27,8 @@ The custom production workflow is `node scripts/build-custom-phaser.mjs`. It fir
 ## Verification approach
 
 The automated suite uses Node's built-in test runner (`node --test`). The fresh final-audit run on 2026-12-29 passed 55 tests, with 0 failures and 0 skipped tests; its complete output is saved at `evidence/release-verification/2026-12-29-final-audit/test-results.txt`. Coverage includes beacon tween cleanup, combined/normalized flight input, mobile pointer independence and reset, visibility transitions, performance frame limits and HUD updates, home activity/format selection and launch routing, practice record isolation, automated/manual starting-stage behavior, home instructions, viewport/orientation and responsive rules, startup/accessibility helpers, results navigation, profile validation, championship save/retry, reserved-name identity, and reset-storage failure. Stable competitor IDs distinguish the player from both AI rivals in new stage and championship records while preserving existing display names and ranking rules. Legacy histories gain IDs only where the old display name is unambiguous; ambiguous pilot/callsign totals and history are retained and flagged rather than guessed. The custom engine build performs module-content checks as part of bundling.
+
+The testing approach favors repeatable automated checks of isolated gameplay logic, input handling, record integrity, lifecycle transitions, and production packaging. Such tests cannot establish visual correctness or real-world browser and device compatibility; those require separate browser testing and physical-device testing.
 
 The earlier `evidence/release-verification/2026-12-29/` folder remains an intact 42-test record. A separate fresh final-audit run is recorded under `evidence/release-verification/2026-12-29-final-audit/`: 55 tests passed; all 31 JavaScript syntax checks passed; `git diff --check` passed; `npm ls --depth=0` reported Phaser 4.3.0 and Vite 8.4.5; and `npm audit` found 0 vulnerabilities. `npm run build` and `node scripts/build-custom-phaser.mjs` both exited 0. The standard build produced a 1,548.26 kB Phaser chunk (412.65 kB gzip), 66.05 kB main JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.58 kB gzip). The custom workflow generated a 1,601.25 kB engine (356.57 kB gzip) and a 1,240.16 kB Phaser chunk (326.37 kB gzip), with 66.05 kB main JavaScript (18.88 kB gzip), 10.74 kB CSS (2.87 kB gzip), and 3.68 kB HTML (1.59 kB gzip). Both build logs retain Vite's warning for chunks larger than 500 kB. These are local command records for the tested uncommitted working tree, not authenticated CI logs. Browser gameplay and physical-device behavior were not verified by those command-line checks.
 

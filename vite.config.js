@@ -19,6 +19,8 @@ const copyThirdPartyNotices = {
 };
 
 export default defineConfig({
+    // GitHub Pages serves this project from /updraft-the-signal-run/.
+    base: '/updraft-the-signal-run/',
     plugins: [copyThirdPartyNotices],
     build: {
         rolldownOptions: {
